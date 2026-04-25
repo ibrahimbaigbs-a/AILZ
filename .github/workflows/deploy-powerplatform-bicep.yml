@@ -1,0 +1,470 @@
+name: Deploy Power Platform Network Infrastructure (Bicep)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment'
+        required: true
+        default: Integration
+      subscription-id:
+        description: '🎫 Azure Subscription ID - Target subscription for Power Platform infrastructure deployment'
+        required: true
+      resource-group-name:
+        description: '📁 Azure Resource Group - Resource group for Power Platform network infrastructure'
+        required: true
+        default: rg-powerplatform-vnet-westus-dev-001
+      primary-vnet-location:
+        description: '🌍 Primary VNet Region - Azure region for primary Power Platform virtual network'
+        required: false
+        default: westus
+      secondary-vnet-location:
+        description: '🌐 Secondary VNet Region - Azure region for secondary Power Platform virtual network (leave empty to skip)'
+        required: false
+        default: ''
+      power-platform-location:
+        description: '⚡ Power Platform Policy Location - Enterprise policy geography (unitedstates, europe, asia, etc.)'
+        type: choice
+        required: false
+        default: '(use default)'
+        options:
+          - '(use default)'
+          - unitedstates
+          - europe
+          - asia
+          - australia
+          - japan
+          - india
+          - canada
+          - unitedkingdom
+          - france
+          - germany
+          - switzerland
+          - norway
+          - brazil
+          - southafrica
+          - uae
+          - korea
+          - singapore
+          - sweden
+          - italy
+          - poland
+      operation:
+        description: '🚀 Deployment Operation - Choose deployment mode: validate (test without changes), deploy (full deployment)'
+        type: choice
+        required: true
+        default: validate
+        options:
+          - validate
+          - deploy
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Run Bicep ${{ inputs.operation }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SUBSCRIPTION_ID: ${{ inputs['subscription-id'] }}
+      RESOURCE_GROUP_NAME: ${{ inputs['resource-group-name'] }}
+      PRIMARY_VNET_LOCATION: ${{ inputs['primary-vnet-location'] }}
+      SECONDARY_VNET_LOCATION: ${{ inputs['secondary-vnet-location'] }}
+      POWER_PLATFORM_LOCATION: ${{ inputs['power-platform-location'] }}
+      OPERATION: ${{ inputs.operation }}
+      TEMPLATE_FILE: ai-landing-zone/bicep/power-platform.bicep
+      PARAMETER_FILE: ai-landing-zone/bicep/power-platform.bicepparam
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Bicep CLI is available
+        run: az bicep install
+
+      - name: Authenticate to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set Azure subscription context
+        run: |
+          echo "🔧 Setting subscription context to: ${SUBSCRIPTION_ID}"
+          az account set --subscription "${SUBSCRIPTION_ID}"
+          echo "✅ Subscription context set successfully"
+
+      - name: Validate inputs and environment
+        run: |
+          set -euo pipefail
+          echo "🔍 Validating deployment inputs..."
+
+          # Validate required inputs
+          if [ -z "${SUBSCRIPTION_ID}" ]; then
+            echo "❌ SUBSCRIPTION_ID input cannot be empty" >&2
+            exit 1
+          fi
+          echo "✅ Subscription ID specified: ${SUBSCRIPTION_ID}"
+
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ RESOURCE_GROUP_NAME input cannot be empty" >&2
+            exit 1
+          fi
+          echo "✅ Resource group name specified: ${RESOURCE_GROUP_NAME}"
+
+          # Validate template file exists
+          if [ ! -f "${TEMPLATE_FILE}" ]; then
+            echo "❌ Template file '${TEMPLATE_FILE}' was not found" >&2
+            exit 1
+          fi
+          echo "✅ Template file found: ${TEMPLATE_FILE}"
+
+          # Validate parameter file exists
+          if [ ! -f "${PARAMETER_FILE}" ]; then
+            echo "❌ Parameter file '${PARAMETER_FILE}' was not found" >&2
+            exit 1
+          fi
+          echo "✅ Parameter file found: ${PARAMETER_FILE}"
+
+          # Validate Azure credentials are working
+          if ! az account show > /dev/null 2>&1; then
+            echo "❌ Azure authentication failed" >&2
+            exit 1
+          fi
+          echo "✅ Azure authentication successful"
+
+          # Validate locations
+          if [ -z "${PRIMARY_VNET_LOCATION}" ]; then
+            echo "❌ PRIMARY_VNET_LOCATION cannot be empty" >&2
+            exit 1
+          fi
+          echo "✅ Primary VNet location: ${PRIMARY_VNET_LOCATION}"
+
+          if [ -n "${SECONDARY_VNET_LOCATION}" ]; then
+            echo "✅ Secondary VNet location override: ${SECONDARY_VNET_LOCATION}"
+          else
+            echo "ℹ️ Using secondary VNet location from parameter file"
+          fi
+
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            echo "✅ Power Platform location override: ${POWER_PLATFORM_LOCATION}"
+          else
+            echo "ℹ️ Using Power Platform location from parameter file (default: unitedstates)"
+          fi
+
+          echo "🎯 Operation: ${OPERATION}"
+
+      - name: Resolve VNet locations for validation
+        run: |
+          set -euo pipefail
+          PRIMARY_RESOLVED="${PRIMARY_VNET_LOCATION}"
+          SECONDARY_RESOLVED="${SECONDARY_VNET_LOCATION}"
+
+          if [ -z "${SECONDARY_RESOLVED}" ]; then
+            echo "ℹ️ Secondary VNet location not provided via input. Attempting to read from parameter file..."
+          fi
+
+          if [ -z "${PRIMARY_RESOLVED}" ] || [ -z "${SECONDARY_RESOLVED}" ]; then
+            if az bicep build-params --file "${PARAMETER_FILE}" --outfile "pp-location-params.json" >/dev/null; then
+              [ -z "${PRIMARY_RESOLVED}" ] && PRIMARY_RESOLVED=$(jq -r '.parameters.primaryVnetLocation.value // empty' pp-location-params.json)
+              [ -z "${SECONDARY_RESOLVED}" ] && SECONDARY_RESOLVED=$(jq -r '.parameters.secondaryVnetLocation.value // empty' pp-location-params.json)
+            else
+              echo "⚠️ Unable to compile parameter file for location resolution" >&2
+            fi
+          fi
+
+          if [ -z "${PRIMARY_RESOLVED}" ]; then
+            echo "❌ Unable to determine primary VNet location. Provide the workflow input or set primaryVnetLocation in ${PARAMETER_FILE}." >&2
+            exit 1
+          fi
+
+          if [ -z "${SECONDARY_RESOLVED}" ]; then
+            echo "❌ Unable to determine secondary VNet location. Provide the workflow input or set secondaryVnetLocation in ${PARAMETER_FILE}." >&2
+            exit 1
+          fi
+
+          PRIMARY_SOURCE="workflow input"
+          [ -z "${PRIMARY_VNET_LOCATION}" ] && PRIMARY_SOURCE="parameter file"
+          SECONDARY_SOURCE="workflow input"
+          [ -z "${SECONDARY_VNET_LOCATION}" ] && SECONDARY_SOURCE="parameter file"
+
+          echo "EFFECTIVE_PRIMARY_VNET_LOCATION=${PRIMARY_RESOLVED}" >> "$GITHUB_ENV"
+          echo "EFFECTIVE_SECONDARY_VNET_LOCATION=${SECONDARY_RESOLVED}" >> "$GITHUB_ENV"
+          echo "PRIMARY_VNET_LOCATION_SOURCE=${PRIMARY_SOURCE}" >> "$GITHUB_ENV"
+          echo "SECONDARY_VNET_LOCATION_SOURCE=${SECONDARY_SOURCE}" >> "$GITHUB_ENV"
+          echo "✅ Primary VNet location resolved (${PRIMARY_SOURCE}): ${PRIMARY_RESOLVED}"
+          echo "✅ Secondary VNet location resolved (${SECONDARY_SOURCE}): ${SECONDARY_RESOLVED}"
+
+      - name: Verify resource and SKU availability in target regions
+        run: |
+          set -euo pipefail
+          echo "🔍 Verifying Azure resource and SKU availability in deployment regions..."
+          echo "📍 Primary region: ${EFFECTIVE_PRIMARY_VNET_LOCATION}"
+          echo "📍 Secondary region: ${EFFECTIVE_SECONDARY_VNET_LOCATION}"
+          
+          VERIFICATION_FAILED=false
+          MISSING_RESOURCES=""
+          
+          # Function to check resource availability in a region
+          check_region() {
+            local REGION=$1
+            local REGION_NAME=$2
+            
+            echo ""
+            echo "═══════════════════════════════════════════════════════════════"
+            echo "Checking ${REGION_NAME}: ${REGION}"
+            echo "═══════════════════════════════════════════════════════════════"
+            
+            # Check Virtual Network (Microsoft.Network)
+            echo "🌐 Checking Virtual Network availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='virtualNetworks'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Virtual Networks supported in ${REGION}"
+            else
+              echo "❌ Virtual Networks NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Virtual Networks in ${REGION}"
+            fi
+            
+            # Check NAT Gateway
+            echo "🔀 Checking NAT Gateway availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='natGateways'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ NAT Gateway supported in ${REGION}"
+            else
+              echo "❌ NAT Gateway NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - NAT Gateway in ${REGION}"
+            fi
+
+            # Check Public IP Addresses (used by NAT Gateway)
+            echo "📡 Checking Public IP availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='publicIPAddresses'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Public IP Addresses supported in ${REGION}"
+            else
+              echo "❌ Public IP Addresses NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Public IP Addresses in ${REGION}"
+            fi
+            
+            # Check Network Security Groups
+            echo "🛡️  Checking Network Security Groups availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='networkSecurityGroups'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Network Security Groups supported in ${REGION}"
+            else
+              echo "❌ Network Security Groups NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Network Security Groups in ${REGION}"
+            fi
+          }
+          
+          # Check both regions
+          check_region "${EFFECTIVE_PRIMARY_VNET_LOCATION}" "Primary VNet Region"
+          check_region "${EFFECTIVE_SECONDARY_VNET_LOCATION}" "Secondary VNet Region"
+          
+          # Final verification result
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          if [ "${VERIFICATION_FAILED}" = true ]; then
+            echo "❌ RESOURCE AVAILABILITY VERIFICATION FAILED"
+            echo ""
+            echo "The following resources are NOT available in the target regions:"
+            echo -e "${MISSING_RESOURCES}"
+            echo ""
+            echo "🔧 Recommended Actions:"
+            echo "  1. Choose different deployment regions with full service availability"
+            echo "  2. Verify region pair supports all required networking services"
+            echo "  3. Check Azure region availability: https://azure.microsoft.com/en-us/explore/global-infrastructure/products-by-region/"
+            echo "═══════════════════════════════════════════════════════════════"
+            exit 1
+          else
+            echo "✅ RESOURCE AVAILABILITY VERIFICATION PASSED"
+            echo "All required Azure networking services are available in both regions"
+            echo "═══════════════════════════════════════════════════════════════"
+          fi
+
+      - name: Validate Bicep template
+        run: |
+          echo "🔧 Validating Bicep template..."
+          if az bicep build --file "${TEMPLATE_FILE}" --stdout > /dev/null; then
+            echo "✅ Bicep template validation passed"
+          else
+            echo "❌ Bicep template validation failed"
+            exit 1
+          fi
+
+      - name: Build parameter overrides
+        id: build-params
+        run: |
+          set -euo pipefail
+          
+          # Compile .bicepparam to JSON
+          echo "🔄 Converting .bicepparam to JSON..."
+          if az bicep build-params --file "${PARAMETER_FILE}" --outfile "compiled-params.json"; then
+            echo "✅ Parameter file compiled successfully"
+            echo "📊 Compiled parameters file size: $(wc -c < compiled-params.json) bytes"
+          else
+            echo "❌ Failed to compile parameter file" >&2
+            exit 1
+          fi
+
+          # Build parameter override arguments
+          PARAM_ARGS=("--parameters" "@compiled-params.json")
+          
+          # Apply location overrides
+          PARAM_ARGS+=("--parameters" "resourceGroupName=${RESOURCE_GROUP_NAME}")
+          if [ -n "${PRIMARY_VNET_LOCATION}" ]; then
+            PARAM_ARGS+=("--parameters" "primaryVnetLocation=${PRIMARY_VNET_LOCATION}")
+            echo "🔁 Applying primary VNet location override: ${PRIMARY_VNET_LOCATION}"
+          fi
+
+          if [ -n "${SECONDARY_VNET_LOCATION}" ]; then
+            PARAM_ARGS+=("--parameters" "secondaryVnetLocation=${SECONDARY_VNET_LOCATION}")
+            echo "🔁 Applying secondary VNet location override: ${SECONDARY_VNET_LOCATION}"
+          fi
+
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            PARAM_ARGS+=("--parameters" "powerPlatformLocation=${POWER_PLATFORM_LOCATION}")
+            echo "🔁 Applying Power Platform location override: ${POWER_PLATFORM_LOCATION}"
+          fi
+
+          # Export for next steps (use printf to handle arrays)
+          printf '%s\n' "${PARAM_ARGS[@]}" > param-args.txt
+          echo "✅ Parameter overrides prepared"
+
+      - name: Execute deployment command
+        id: deploy
+        run: |
+          set -euo pipefail
+
+          # Set deployment name (auto-generated based on run ID)
+          DEPLOYMENT_NAME="pp-vnet-${GITHUB_RUN_ID}"
+          echo "🎯 Using deployment name: ${DEPLOYMENT_NAME}"
+
+          # Load parameter arguments
+          mapfile -t PARAM_ARGS < param-args.txt
+
+          if [ "${OPERATION}" = "validate" ]; then
+            echo "🔍 Running deployment validation for ${TEMPLATE_FILE}"
+            
+            set +e
+            az deployment sub validate \
+              --location "${EFFECTIVE_PRIMARY_VNET_LOCATION}" \
+              --name "${DEPLOYMENT_NAME}" \
+              --template-file "${TEMPLATE_FILE}" \
+              "${PARAM_ARGS[@]}" \
+              --output json \
+              > bicep-validate-stdout.txt 2> bicep-validate-stderr.txt
+            STATUS=$?
+            set -e
+            
+            # Combine outputs for artifact
+            cat bicep-validate-stdout.txt bicep-validate-stderr.txt > bicep-validate.json 2>/dev/null || true
+            
+            if [ ${STATUS} -ne 0 ]; then
+              echo "❌ Validation failed with exit code ${STATUS}" >&2
+              echo "" >&2
+              if [ -s bicep-validate-stderr.txt ]; then
+                echo "=== Error output (stderr) ===" >&2
+                cat bicep-validate-stderr.txt >&2
+                echo "" >&2
+              fi
+              if [ -s bicep-validate-stdout.txt ]; then
+                echo "=== Standard output (stdout) ===" >&2
+                cat bicep-validate-stdout.txt >&2
+                echo "" >&2
+              fi
+              echo "💡 Check the bicep-validate-output artifact for full details" >&2
+              exit ${STATUS}
+            fi
+            echo "✅ Deployment validation passed"
+            if [ -f bicep-validate.json ] && [ -s bicep-validate.json ]; then
+              echo "validation-log=bicep-validate.json" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "🚀 Executing subscription-level deployment for ${TEMPLATE_FILE}"
+            if az deployment sub create \
+              --location "${EFFECTIVE_PRIMARY_VNET_LOCATION}" \
+              --name "${DEPLOYMENT_NAME}" \
+              --template-file "${TEMPLATE_FILE}" \
+              "${PARAM_ARGS[@]}" \
+              --output json > bicep-deployment.json; then
+              echo "✅ Deployment completed successfully"
+            else
+              echo "❌ Deployment failed"
+              exit 1
+            fi
+            echo "deployment-log=bicep-deployment.json" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "deployment-name=${DEPLOYMENT_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize results
+        if: always()
+        run: |
+          DEPLOY_NAME="${{ steps.deploy.outputs.deployment-name }}"
+          echo "### Power Platform Network Infrastructure ${OPERATION^} Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 🎯 Deployment name: \`${DEPLOY_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📦 Target subscription: \`${SUBSCRIPTION_ID}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📦 Resource group: \`${RESOURCE_GROUP_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📄 Template: \`${TEMPLATE_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ⚙️ Parameter file: \`${PARAMETER_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "#### Network Configuration" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📍 Primary VNet location: \`${EFFECTIVE_PRIMARY_VNET_LOCATION}\` (${PRIMARY_VNET_LOCATION_SOURCE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📍 Secondary VNet location: \`${EFFECTIVE_SECONDARY_VNET_LOCATION}\` (${SECONDARY_VNET_LOCATION_SOURCE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ℹ️ Additional configuration from parameter file: \`${PARAMETER_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 🌍 Environment: \`${{ inputs.environment }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          if [ "${OPERATION}" = "validate" ]; then
+            if [ -f "bicep-validate.json" ]; then
+              echo "✅ **Status**: Validation completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "📋 The template is valid and ready for deployment. Download the **bicep-validate-output** artifact for details." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "❌ **Status**: Validation failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${OPERATION}" = "deploy" ]; then
+            if [ -f "bicep-deployment.json" ]; then
+              echo "✅ **Status**: Deployment completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              if jq -e '.properties.outputs' bicep-deployment.json > /dev/null 2>&1; then
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "#### 📤 Deployment Outputs" >> "$GITHUB_STEP_SUMMARY"
+                jq -r '
+                  .properties.outputs // {} |
+                  to_entries |
+                  map("- **" + .key + "**: `" + (if (.value.value | type) == "string" then (.value.value) else (.value.value | tostring) end) + "`") |
+                  .[]
+                ' bicep-deployment.json >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "ℹ️ No outputs were returned by the deployment." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "❌ **Status**: Deployment failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "#### 🔗 Additional Resources" >> "$GITHUB_STEP_SUMMARY"
+          echo "- [View resource group in Azure Portal](https://portal.azure.com/#@/resource/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}/overview)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- [View deployment in Azure Portal](https://portal.azure.com/#blade/HubsExtension/DeploymentDetailsBlade/overview/id/%2Fsubscriptions%2F${SUBSCRIPTION_ID}%2Fproviders%2FMicrosoft.Resources%2Fdeployments%2F${DEPLOY_NAME})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Download artifacts below for detailed logs and outputs" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ format('bicep-{0}-output', inputs.operation) }}
+          path: |
+            bicep-validate.json
+            bicep-validate-stdout.txt
+            bicep-validate-stderr.txt
+            bicep-deployment.json
+            compiled-params.json
+            param-args.txt
+          if-no-files-found: ignore

@@ -1,0 +1,241 @@
+AZURE AI FOUNDRY - ENTERPRISE ARCHITECTURE DIAGRAM
+==================================================
+
+[ASCII Architecture Diagram - 3-Tier Web Application with AI Services]
+
+                                INTERNET
+                                    |
+                                    v
+            +-----------------------------------------------+
+            |        Azure Application Gateway              |
+            |     (SSL Termination, WAF, Load Balancing)   |
+            +-----------------------------------------------+
+                                    |
+                    +---------------+---------------+
+                    |                               |
+                    v                               v
+        +-----------------------+       +-----------------------+
+        |   Azure Front Door    |       |   Azure CDN          |
+        |   (Global LB)         |       |   (Static Content)   |
+        +-----------------------+       +-----------------------+
+                    |                               |
+                    v                               |
+            +---------------+                       |
+            |               |                       |
+            v               v                       v
+    +-------------+  +-------------+       +-------------+
+    |   Web VM 1  |  |   Web VM 2  |       |   Storage   |
+    | (App Tier)  |  | (App Tier)  |       |   Account   |
+    +-------------+  +-------------+       +-------------+
+            |               |
+            +-------+-------+
+                    |
+                    v
+        +-----------------------+
+        |   Azure Load Balancer |
+        |   (Internal)          |
+        +-----------------------+
+                    |
+        +-----------+-----------+
+        |                       |
+        v                       v
+    +-------------+     +-------------+
+    |  API VM 1   |     |  API VM 2   |
+    | (API Tier)  |     | (API Tier)  |
+    +-------------+     +-------------+
+        |                       |
+        +-------+-------+-------+
+                |
+                v
+    +-----------------------+
+    |   Private Endpoint    |
+    |   (Subnet Boundary)   |
+    +-----------------------+
+                |
+    +-----------+------------------------+-----------------+
+    |           |                        |                 |
+    v           v                        v                 v
++----------+ +----------+         +----------+      +----------+
+|  Azure   | |  Azure   |         |  Cosmos  |      |  Azure   |
+|  AI      | |  AI      |         |  DB      |      |  Key     |
+|  Foundry | |  Search  |         |(NoSQL)   |      |  Vault   |
++----------+ +----------+         +----------+      +----------+
+    |           |                        |                 |
+    +-----------+------------------------+-----------------+
+                |
+                v
+    +-----------------------+
+    |  Application Insights |
+    |  (Monitoring)         |
+    +-----------------------+
+                |
+                v
+    +-----------------------+
+    |  Azure Monitor        |
+    |  (Logs & Metrics)     |
+    +-----------------------+
+
+
+NETWORK TOPOLOGY
+================
+
+Virtual Network: 10.0.0.0/16
+
+Subnets:
+- Gateway Subnet:        10.0.1.0/24  (Azure App Gateway)
+- Web Tier Subnet:       10.0.2.0/24  (Web VMs)
+- API Tier Subnet:       10.0.3.0/24  (API VMs)
+- Data Tier Subnet:      10.0.4.0/24  (Private Endpoints)
+- Management Subnet:     10.0.5.0/24  (Bastion, JumpBox)
+
+Network Security Groups (NSGs):
+- Web-NSG:  Allow 443 from Internet, Allow 8080 from Gateway
+- API-NSG:  Allow 8080 from Web Subnet only
+- Data-NSG: Allow 1433 from API Subnet only
+
+
+DATA FLOW
+=========
+
+1. User Request Flow:
+   Internet → App Gateway (SSL) → Front Door → Web VMs → Load Balancer → API VMs
+
+2. AI Processing Flow:
+   API VMs → Private Endpoint → Azure AI Foundry → Cosmos DB (vector storage)
+
+3. Search Flow:
+   API VMs → Private Endpoint → Azure AI Search → Storage Account (documents)
+
+4. Authentication Flow:
+   API VMs → Private Endpoint → Azure Key Vault → Managed Identity
+
+5. Monitoring Flow:
+   All Services → Application Insights → Azure Monitor → Log Analytics
+
+
+COMPONENTS DESCRIPTION
+======================
+
+WEB TIER:
+- 2x Standard_D4s_v3 VMs
+- Running: Node.js + React frontend
+- Auto-scaling: Min 2, Max 10 instances
+- Availability Set for 99.95% SLA
+
+API TIER:
+- 2x Standard_E4s_v3 VMs
+- Running: Python FastAPI backend
+- Auto-scaling: Min 2, Max 20 instances
+- Azure AI Agent Framework integration
+
+AI SERVICES:
+- Azure AI Foundry: GPT-5.1 deployment
+- Azure AI Search: Semantic search with vector embeddings
+- Managed Identity authentication
+- Private endpoint connectivity
+
+DATA TIER:
+- Cosmos DB: NoSQL database (400 RU/s autoscale)
+- Storage Account: ADLS Gen2 for documents
+- Azure SQL (not shown): Relational data backup
+
+SECURITY:
+- Azure Key Vault: Secrets and certificates
+- Managed Identities: No stored credentials
+- Private Endpoints: No public internet access for data services
+- NSGs: Network micro-segmentation
+
+MONITORING:
+- Application Insights: APM and distributed tracing
+- Azure Monitor: Infrastructure metrics
+- Log Analytics: Centralized logging
+
+
+SECURITY CONSIDERATIONS
+========================
+
+1. Network Isolation:
+   - All data services behind private endpoints
+   - No public internet access to databases
+   - NSG rules enforce least privilege
+
+2. Identity and Access:
+   - Managed Identity for all service-to-service auth
+   - Azure RBAC for granular permissions
+   - No connection strings or keys in code
+
+3. Data Protection:
+   - TLS 1.2+ for all communications
+   - Encryption at rest (Azure Storage Encryption)
+   - Customer-managed keys in Key Vault
+
+4. Compliance:
+   - Azure Policy for governance
+   - Microsoft Defender for Cloud
+   - Diagnostic settings enabled for audit
+
+5. DDoS Protection:
+   - Azure DDoS Protection Standard
+   - Application Gateway WAF (OWASP rules)
+   - Rate limiting on APIs
+
+
+COST OPTIMIZATION
+=================
+
+Monthly Estimated Cost: $8,500
+
+Breakdown:
+- Compute (VMs):           $2,400 (4 VMs x $600/month)
+- Azure AI Foundry:        $3,000 (GPT-5.1 deployment)
+- Cosmos DB:               $1,200 (autoscale 400-4000 RU/s)
+- Storage:                 $  400 (1TB ADLS Gen2)
+- Networking:              $  600 (App Gateway, Load Balancers)
+- Monitoring:              $  300 (App Insights, Log Analytics)
+- Other (Key Vault, etc.): $  600
+
+Optimization Strategies:
+1. Use Azure Reserved Instances for VMs (save 30-50%)
+2. Right-size VMs based on actual usage
+3. Use autoscale to reduce idle capacity
+4. Enable lifecycle management for storage
+5. Use Azure Hybrid Benefit for Windows licenses
+
+
+DISASTER RECOVERY
+==================
+
+RPO: 1 hour
+RTO: 4 hours
+
+Strategy:
+1. Geo-redundant storage (GRS) for all data
+2. Azure Site Recovery for VM replication
+3. Cosmos DB multi-region writes
+4. Automated backups every 4 hours
+5. Failover testing quarterly
+
+
+DEPLOYMENT NOTES
+================
+
+1. Deploy in this order:
+   - Virtual Network and subnets
+   - NSGs and route tables
+   - Key Vault and managed identities
+   - Private DNS zones
+   - Data services (Cosmos DB, Storage)
+   - AI services (AI Foundry, AI Search)
+   - Compute (VMs with scale sets)
+   - Networking (App Gateway, Load Balancers)
+   - Monitoring (App Insights, Azure Monitor)
+
+2. Configuration:
+   - Use Infrastructure as Code (Bicep/Terraform)
+   - Store configs in Azure App Configuration
+   - Use deployment slots for zero-downtime updates
+
+3. Testing:
+   - Run load tests before production
+   - Validate disaster recovery procedures
+   - Security scanning with Microsoft Defender

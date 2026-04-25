@@ -1,0 +1,388 @@
+"""
+Microsoft Learn Documentation MCP Server
+
+Provides Model Context Protocol (MCP) tools for searching and retrieving official Microsoft documentation:
+- Search Microsoft Learn articles
+- Retrieve article content in markdown format
+- Filter by product (Azure, .NET, Microsoft 365, etc.)
+- Extract code samples from documentation
+
+Uses the Microsoft Learn public API for documentation access.
+No authentication required for read-only access.
+"""
+
+import os
+import logging
+import uvicorn
+import requests
+from typing import List, Dict, Any, Optional
+from datetime import datetime
+from urllib.parse import quote
+
+from bs4 import BeautifulSoup
+from fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.responses import JSONResponse
+
+# Configure logging
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Microsoft Learn API configuration
+MICROSOFT_LEARN_API_BASE = "https://learn.microsoft.com/api"
+MICROSOFT_LEARN_BASE_URL = "https://learn.microsoft.com"
+REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "30"))
+
+# Create MCP server
+mcp = FastMCP("Microsoft Learn Docs MCP Server")
+
+def clean_html_content(html_content: str) -> str:
+    """Convert HTML to clean markdown-like text."""
+    soup = BeautifulSoup(html_content, 'lxml')
+    
+    # Remove script and style elements
+    for script in soup(["script", "style"]):
+        script.decompose()
+    
+    # Get text and clean whitespace
+    text = soup.get_text()
+    lines = (line.strip() for line in text.splitlines())
+    chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
+    text = '\n'.join(chunk for chunk in chunks if chunk)
+    
+    return text
+
+@mcp.tool(description="""
+    Search Microsoft Learn documentation.
+    
+    Args:
+        query (str): Search query (e.g., "Azure Functions deployment")
+        product (str, optional): Filter by product - "azure", "dotnet", "m365", "power-platform", "windows", "sql", "dynamics-365"
+        locale (str, optional): Language locale. Default: "en-us"
+        limit (int, optional): Maximum number of results. Default: 10
+    
+    Returns:
+        dict: List of articles with title, URL, description, and last updated date
+    """)
+def search_documentation(
+    query: str,
+    product: Optional[str] = None,
+    locale: str = "en-us",
+    limit: int = 10
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Searching Microsoft Learn: query='{query}', product={product}")
+    
+    try:
+        # Build search API URL
+        encoded_query = quote(query)
+        search_url = f"{MICROSOFT_LEARN_API_BASE}/search"
+        
+        params = {
+            "search": query,
+            "locale": locale,
+            "$top": limit,
+            "$skip": 0
+        }
+        
+        if product:
+            # Product filter mapping
+            product_filters = {
+                "azure": "products:azure",
+                "dotnet": "products:dotnet",
+                "m365": "products:m365",
+                "power-platform": "products:power-platform",
+                "windows": "products:windows",
+                "sql": "products:sql",
+                "dynamics-365": "products:dynamics-365"
+            }
+            if product.lower() in product_filters:
+                params["$filter"] = product_filters[product.lower()]
+        
+        logger.debug(f"🌐 API call: {search_url} with params: {params}")
+        
+        response = requests.get(search_url, params=params, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        
+        data = response.json()
+        
+        results = []
+        for item in data.get("results", [])[:limit]:
+            results.append({
+                "title": item.get("title"),
+                "url": item.get("url"),
+                "description": item.get("description"),
+                "last_updated": item.get("lastUpdatedDate"),
+                "product": item.get("product"),
+                "locale": item.get("locale")
+            })
+        
+        logger.info(f"✅ Found {len(results)} documentation articles")
+        return {
+            "results": results,
+            "count": len(results),
+            "query": query,
+            "product_filter": product
+        }
+    
+    except requests.exceptions.RequestException as e:
+        logger.error(f"❌ Microsoft Learn API error: {e}")
+        return {"error": f"API request failed: {str(e)}"}
+    except Exception as e:
+        logger.error(f"❌ Error searching documentation: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    Retrieve full content from a Microsoft Learn documentation article.
+    
+    Args:
+        url (str): Full URL to Microsoft Learn article (e.g., "https://learn.microsoft.com/en-us/azure/...")
+        include_code_samples (bool, optional): Extract code samples separately. Default: True
+    
+    Returns:
+        dict: Article content with title, body text, code samples, and metadata
+    """)
+def get_article_content(
+    url: str,
+    include_code_samples: bool = True
+) -> Dict[str, Any]:
+    logger.info(f"📄 Retrieving article: {url}")
+    
+    try:
+        # Validate URL
+        if not url.startswith(MICROSOFT_LEARN_BASE_URL):
+            return {"error": f"Invalid URL. Must start with {MICROSOFT_LEARN_BASE_URL}"}
+        
+        logger.debug(f"🌐 Fetching: {url}")
+        
+        response = requests.get(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.text, 'lxml')
+        
+        # Extract title
+        title_elem = soup.find('h1')
+        title = title_elem.get_text(strip=True) if title_elem else "Untitled"
+        
+        # Extract main content
+        main_content = soup.find('main') or soup.find('article')
+        if not main_content:
+            return {"error": "Could not locate article content"}
+        
+        # Extract metadata
+        metadata = {}
+        meta_date = soup.find('time', {'data-article-date': True})
+        if meta_date:
+            metadata['last_updated'] = meta_date.get('data-article-date')
+        
+        # Extract code samples
+        code_samples = []
+        if include_code_samples:
+            for code_block in main_content.find_all('code'):
+                parent = code_block.parent
+                language = None
+                
+                # Try to detect language from parent class
+                if parent and parent.name == 'pre':
+                    classes = parent.get('class', [])
+                    for cls in classes:
+                        if cls.startswith('lang-'):
+                            language = cls.replace('lang-', '')
+                            break
+                
+                code_text = code_block.get_text(strip=False)
+                if len(code_text) > 20:  # Filter out small inline code snippets
+                    code_samples.append({
+                        "language": language or "unknown",
+                        "code": code_text
+                    })
+        
+        # Get clean text content
+        text_content = clean_html_content(str(main_content))
+        
+        logger.info(f"✅ Retrieved article: {title} ({len(text_content)} chars, {len(code_samples)} code samples)")
+        
+        return {
+            "title": title,
+            "url": url,
+            "content": text_content,
+            "code_samples": code_samples,
+            "code_sample_count": len(code_samples),
+            "content_length": len(text_content),
+            "metadata": metadata
+        }
+    
+    except requests.exceptions.RequestException as e:
+        logger.error(f"❌ Error fetching article: {e}")
+        return {"error": f"Failed to fetch article: {str(e)}"}
+    except Exception as e:
+        logger.error(f"❌ Error processing article: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    Search for code samples in Microsoft Learn documentation.
+    
+    Args:
+        query (str): Search query (e.g., "Azure OpenAI chat completion")
+        language (str, optional): Filter by programming language - "python", "csharp", "javascript", "typescript", "java", "go", "powershell"
+        product (str, optional): Filter by product - "azure", "dotnet", "m365", etc.
+        limit (int, optional): Maximum number of results. Default: 10
+    
+    Returns:
+        dict: Articles containing code samples with extracted code snippets
+    """)
+def search_code_samples(
+    query: str,
+    language: Optional[str] = None,
+    product: Optional[str] = None,
+    limit: int = 10
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Searching code samples: query='{query}', language={language}, product={product}")
+    
+    try:
+        # Enhance query with language if specified
+        enhanced_query = query
+        if language:
+            lang_keywords = {
+                "python": "python code",
+                "csharp": "c# .net code",
+                "javascript": "javascript code",
+                "typescript": "typescript code",
+                "java": "java code",
+                "go": "golang code",
+                "powershell": "powershell script"
+            }
+            if language.lower() in lang_keywords:
+                enhanced_query = f"{query} {lang_keywords[language.lower()]}"
+        
+        # Search documentation
+        search_result = search_documentation(
+            query=enhanced_query,
+            product=product,
+            limit=limit
+        )
+        
+        if "error" in search_result:
+            return search_result
+        
+        # Fetch articles and extract code samples
+        articles_with_code = []
+        for article in search_result.get("results", []):
+            article_url = article["url"]
+            
+            # Get full article content with code samples
+            content_result = get_article_content(article_url, include_code_samples=True)
+            
+            if "error" not in content_result and content_result.get("code_sample_count", 0) > 0:
+                # Filter by language if specified
+                code_samples = content_result["code_samples"]
+                if language:
+                    code_samples = [
+                        sample for sample in code_samples
+                        if sample["language"].lower() == language.lower()
+                    ]
+                
+                if code_samples:  # Only include if relevant code found
+                    articles_with_code.append({
+                        "title": article["title"],
+                        "url": article_url,
+                        "description": article["description"],
+                        "code_samples": code_samples,
+                        "code_sample_count": len(code_samples)
+                    })
+        
+        logger.info(f"✅ Found {len(articles_with_code)} articles with code samples")
+        return {
+            "articles": articles_with_code,
+            "count": len(articles_with_code),
+            "query": query,
+            "language_filter": language,
+            "product_filter": product
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error searching code samples: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List documentation for a specific Microsoft product.
+    
+    Args:
+        product (str): Product name - "azure", "dotnet", "m365", "power-platform", "windows", "sql", "dynamics-365"
+        category (str, optional): Category filter (e.g., "get-started", "reference", "tutorial")
+        limit (int, optional): Maximum number of results. Default: 20
+    
+    Returns:
+        dict: List of documentation articles for the specified product
+    """)
+def list_product_documentation(
+    product: str,
+    category: Optional[str] = None,
+    limit: int = 20
+) -> Dict[str, Any]:
+    logger.info(f"📚 Listing documentation: product={product}, category={category}")
+    
+    # Use search with broad query for the product
+    query = f"{product}"
+    if category:
+        query = f"{product} {category}"
+    
+    result = search_documentation(
+        query=query,
+        product=product,
+        limit=limit
+    )
+    
+    if "error" not in result:
+        result["product"] = product
+        result["category_filter"] = category
+    
+    return result
+
+# Health check endpoint
+async def health_check(request):
+    # Test Microsoft Learn API availability
+    api_healthy = False
+    try:
+        response = requests.get(f"{MICROSOFT_LEARN_API_BASE}/search?search=test&$top=1", timeout=5)
+        api_healthy = response.status_code == 200
+    except:
+        pass
+    
+    status = "healthy" if api_healthy else "degraded"
+    return JSONResponse({
+        "status": status,
+        "service": "Microsoft Learn Docs MCP Server",
+        "microsoft_learn_api_available": api_healthy,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+# Create Starlette app with health endpoint
+app = Starlette(
+    routes=[
+        Route('/health', health_check),
+        Route('/sse', mcp.sse_server_endpoint),
+    ],
+)
+
+if __name__ == "__main__":
+    host = os.getenv("MCP_HOST", "0.0.0.0")
+    port = int(os.getenv("MCP_PORT", "8080"))
+    reload = os.getenv("MCP_DEBUG", "false").lower() == "true"
+    
+    logger.info(f"🚀 Starting Microsoft Learn Docs MCP Server on {host}:{port}")
+    logger.info(f"📝 Debug mode: {reload}")
+    logger.info(f"🌐 Microsoft Learn API: {MICROSOFT_LEARN_API_BASE}")
+    logger.info(f"⏱️  Request timeout: {REQUEST_TIMEOUT}s")
+    
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level=LOG_LEVEL.lower()
+    )

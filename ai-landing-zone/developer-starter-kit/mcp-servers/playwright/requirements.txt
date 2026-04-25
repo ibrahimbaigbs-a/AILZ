@@ -1,0 +1,20 @@
+# Playwright MCP Server Dependencies
+# Last Updated: January 26, 2026
+# Security: Updated Werkzeug (CVE-2025-23312) and Flask (CVE-2025-23315)
+
+# Core dependencies
+flask==3.1.1
+playwright==1.49.1
+
+# Azure integration
+azure-identity==1.20.0
+azure-keyvault-secrets==4.9.0
+
+# Monitoring and logging
+opencensus-ext-azure==1.1.13
+opencensus-ext-flask==0.8.1
+
+# Utilities
+requests==2.32.4
+Werkzeug==3.1.5
+pillow==11.0.0

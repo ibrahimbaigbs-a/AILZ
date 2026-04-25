@@ -1,0 +1,18 @@
+{
+  "name": "azure-devops-mcp-wrapper",
+  "version": "1.0.0",
+  "description": "Container wrapper for official Microsoft Azure DevOps MCP Server",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@azure-devops/mcp": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "author": "Microsoft",
+  "license": "MIT"
+}

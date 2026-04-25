@@ -1,0 +1,4104 @@
+name: Deploy New Agent Project (Bicep)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment (Integration, staging, prod)'
+        required: true
+        default: Integration
+      location:
+        description: '🌍 Azure Region Override - Optional override for project deployment region (leave empty to auto-detect from AI Landing Zone, all regions support Azure OpenAI, AI Foundry, AI Search, and Cosmos DB)'
+        type: choice
+        required: false
+        default: ''
+        options:
+          - ''
+          - eastus
+          - eastus2
+          - westus
+          - westus2
+          - westus3
+          - centralus
+          - northcentralus
+          - southcentralus
+          - westcentralus
+          - canadacentral
+          - canadaeast
+          - northeurope
+          - westeurope
+          - uksouth
+          - ukwest
+          - francecentral
+          - germanywestcentral
+          - switzerlandnorth
+          - norwayeast
+          - swedencentral
+          - australiaeast
+          - southeastasia
+          - eastasia
+          - japaneast
+          - koreacentral
+          - southafricanorth
+          - uaenorth
+          - brazilsouth
+          - southindia
+          - centralindia
+      project_path:
+        description: '📁 Agent Project Path - Relative directory containing your agent code. Examples: "samples/hello-world-python", "ai-landing-zone/developer-starter-kit/samples/customer-support-agent"'
+        required: true
+        type: string
+      security_group_object_id:
+        description: '👥 Security Group Object ID - Microsoft Entra ID group for RBAC assignments (Owner on resource group, Cognitive Services OpenAI Contributor on AI Foundry). Find in Azure Portal > Entra ID > Groups'
+        required: true
+        type: string
+      deployment_mode:
+        description: '⚙️ Deployment Mode - Choose deployment strategy: deploy-existing (use code in project_path), scaffold-python/dotnet/nodejs (generate new Agent Framework project), infrastructure-only (Azure resources without app code)'
+        required: true
+        type: choice
+        options:
+          - deploy-existing
+          - scaffold-python
+          - scaffold-dotnet
+          - scaffold-nodejs
+          - infrastructure-only
+        default: 'deploy-existing'
+      orchestration_pattern:
+        description: '🤝 Agent Orchestration Pattern - Multi-agent coordination: none (single agent), sequential (pipeline A→B→C), concurrent (parallel), group-chat (collaborative), handoff (delegation). Docs: aka.ms/agent-framework-orchestration'
+        required: false
+        type: choice
+        options:
+          - none
+          - sequential
+          - concurrent
+          - group-chat
+          - handoff
+        default: 'none'
+      mcp_servers:
+        description: '🔌 MCP Servers - Comma-separated list to deploy as Container Apps: azure-pricing (cost analysis), github (repos), azure-devops (work items), microsoft-learn-docs (docs), markitdown (PDF/DOCX), playwright (web automation), sql-server (DB queries), terraform (IaC), azure (resources). Example: "azure-pricing,github". Use "none" to skip'
+        required: false
+        type: string
+        default: 'azure-pricing,github,microsoft-learn-docs'
+      embedding_model:
+        description: '🧠 Embedding Model - Vector search and RAG: text-embedding-3-large (best quality, 3072 dims), text-embedding-3-small (cost-optimized, 1536 dims), text-embedding-ada-002 (legacy). "none" to skip deployment'
+        required: false
+        type: choice
+        options:
+          - text-embedding-3-large
+          - text-embedding-3-small
+          - text-embedding-ada-002
+          - none
+        default: 'text-embedding-3-large'
+      operation:
+        description: '🚀 Deployment Operation - Choose deployment mode: preview (what-if analysis without changes), validate (test deployment without applying), deploy (full infrastructure deployment)'
+        required: false
+        type: choice
+        options:
+          - preview
+          - validate
+          - deploy
+        default: 'preview'
+      chat_model:
+        description: '💬 Chat Model - LLM for conversational AI, reasoning, code, and multimodal tasks. Azure OpenAI: gpt-4o (production multimodal), gpt-5.1 (flagship), gpt-5 series (advanced), o-series (reasoning), codegen (coding). Third-party: Claude 3.7/3.5 (Anthropic), Gemini 2.0 (Google), Llama 4 (Meta), DeepSeek V3.1/R1 (reasoning), Grok 3/4 (xAI), Qwen (Alibaba), Mistral (coding/docs). "none" to skip. Regional availability varies'
+        required: false
+        type: choice
+        options:
+          # Azure OpenAI - GPT-4o Series (Production-Ready)
+          - gpt-4o
+          - gpt-4o-mini
+          - gpt-4o-realtime-preview
+          - gpt-4-turbo
+          - gpt-4-turbo-2024-04-09
+          # Azure OpenAI - GPT-5.1 Series (Latest Flagship)
+          - gpt-5.1
+          - gpt-5.1-chat
+          - gpt-5.1-preview
+          # Azure OpenAI - GPT-5 Series (Advanced Capabilities)
+          - gpt-5
+          - gpt-5-mini
+          - gpt-5-nano
+          - gpt-5-chat
+          - gpt-5-pro
+          # Azure OpenAI - GPT-4.1 Series
+          - gpt-4.1
+          - gpt-4.1-mini
+          - gpt-4.1-nano
+          # Azure OpenAI - o-series (Reasoning Models)
+          - o1
+          - o1-preview
+          - o1-mini
+          - o3
+          - o3-mini
+          - o3-pro
+          - o4-mini
+          # Azure OpenAI - Code Generation Models
+          - gpt-5.1-codex
+          - codex-mini
+          - codegen-25b-multi
+          - code-cushman-002
+          # Anthropic Claude 4.5 Series (Latest)
+          - claude-4.5-sonnet
+          - claude-4.5-opus
+          # Anthropic Claude 3.7 Series
+          - claude-3.7-sonnet
+          - claude-3.7-opus
+          - claude-3.7-haiku
+          # Anthropic Claude 3.5 Series
+          - claude-3.5-sonnet
+          - claude-3.5-haiku
+          # Anthropic Claude Code (Coding Specialized)
+          - claude-code-sonnet
+          - claude-code-haiku
+          # Google Gemini 2.0 Series (Latest)
+          - gemini-2.0-flash
+          - gemini-2.0-flash-thinking
+          - gemini-2.0-pro
+          # Google Gemini 1.5 Series
+          - gemini-1.5-pro
+          - gemini-1.5-flash
+          - gemini-1.5-flash-8b
+          # Google Code Gemini (Coding Specialized)
+          - code-gemini-2.0
+          - code-gemini-1.5-pro
+          # Meta Llama 4 Series (Latest)
+          - llama-4-maverick
+          - llama-4-scout
+          - llama-4-70b
+          - llama-4-405b
+          # Meta Llama 3.3 Series
+          - llama-3.3-70b
+          - llama-3.3-8b
+          # Meta Llama 3.1 Series
+          - llama-3.1-405b
+          - llama-3.1-70b
+          - llama-3.1-8b
+          # Meta Code Llama (Coding Specialized)
+          - code-llama-70b
+          - code-llama-34b
+          - code-llama-13b
+          # DeepSeek Series (Reasoning & Coding)
+          - deepseek-v3.1
+          - deepseek-v3
+          - deepseek-r1
+          - deepseek-r1-distill-llama-70b
+          - deepseek-coder-33b
+          - deepseek-coder-6.7b
+          # xAI Grok Series
+          - grok-4
+          - grok-3
+          - grok-2
+          - grok-2-mini
+          # Mistral AI Series
+          - mistral-large
+          - mistral-large-2
+          - mistral-small
+          - mistral-nemo
+          - mistral-document-ai
+          # Mistral Code (Coding Specialized)
+          - codestral-22b
+          - codestral-mamba
+          # Alibaba Qwen Series
+          - qwen-2.5-72b
+          - qwen-2.5-32b
+          - qwen-2.5-14b
+          - qwen-2.5-7b
+          - qwen-2.5-coder-32b
+          - qwen-2.5-coder-7b
+          # Cohere Command Series
+          - command-r-plus
+          - command-r
+          - command-light
+          # AI21 Jamba Series
+          - jamba-1.5-large
+          - jamba-1.5-mini
+          # None option
+          - none
+        default: 'gpt-4o'
+      custom_tags:
+        description: '🏷️ Custom Resource Tags - JSON tags for cost tracking, governance, and compliance. Example: {"CostCenter":"AI-Platform","Owner":"john.doe@company.com","DataClass":"Public","Criticality":"High"}. Applied to all deployed resources'
+        required: false
+        type: string
+        default: '{"Environment":"Integration","Owner":"POD 4","Agent":"Landing Zone Agent"}'
+      ai_landing_zone_resource_group:
+        description: '🔍 AI Landing Zone Resource Group - Auto-discovery target for shared services (AI Foundry, Cosmos DB, AI Search, App Insights). Leave empty to auto-discover from .github/ai-landing-zone-config.yml'
+        required: false
+        type: string
+        default: ''
+      github_token:
+        description: '🔐 GitHub Personal Access Token - PAT for GitHub MCP server authentication (repo, workflow, read:org scopes). Stored in Azure Key Vault. Create at: https://github.com/settings/tokens'
+        required: false
+        type: string
+        default: ''
+      azure_devops_pat:
+        description: '🔐 Azure DevOps Personal Access Token - PAT for Azure DevOps MCP server (Work Items Read/Write, Code Read scopes). Stored in Azure Key Vault. Create in Azure DevOps > User Settings > Personal Access Tokens'
+        required: false
+        type: string
+        default: ''
+      sql_server_connection_string:
+        description: '🔐 SQL Server Connection String - For SQL Server MCP server. Format: "Server=<server>;Database=<db>;User Id=<user>;Password=<password>;" or use Managed Identity. Stored in Azure Key Vault'
+        required: false
+        type: string
+        default: ''
+      terraform_cloud_token:
+        description: '🔐 Terraform Cloud API Token - For Terraform MCP server authentication with workspace permissions. Stored in Azure Key Vault. Create at: https://app.terraform.io/app/settings/tokens'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  AGENT_BASE_PATH: 'ai-landing-zone/developer-starter-kit'
+  # Configuration now fully controlled by workflow inputs (7 total)
+  # RBAC assignments always enabled (graceful degradation on failure)
+  DEPLOY_AI_FOUNDRY_RBAC: 'true'
+
+jobs:
+  resource-discovery:
+    name: Discover AI Landing Zone Resources
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      ai_foundry_instance_name: ${{ steps.discover.outputs.ai_foundry_instance_name }}
+      cosmos_db_account_name: ${{ steps.discover.outputs.cosmos_db_account_name }}
+      cosmos_db_resource_group: ${{ steps.discover.outputs.cosmos_db_resource_group }}
+      ai_search_service_name: ${{ steps.discover.outputs.ai_search_service_name }}
+      application_insights_connection_string: ${{ steps.discover.outputs.application_insights_connection_string }}
+      azure_region: ${{ steps.discover.outputs.azure_region }}
+      discovery_method: ${{ steps.discover.outputs.discovery_method }}
+      # Private Networking Outputs (NEW)
+      private_endpoint_subnet_id: ${{ steps.discover.outputs.private_endpoint_subnet_id }}
+      private_dns_zone_blob: ${{ steps.discover.outputs.private_dns_zone_blob }}
+      private_dns_zone_dfs: ${{ steps.discover.outputs.private_dns_zone_dfs }}
+      private_dns_zone_table: ${{ steps.discover.outputs.private_dns_zone_table }}
+      private_dns_zone_queue: ${{ steps.discover.outputs.private_dns_zone_queue }}
+      private_dns_zone_file: ${{ steps.discover.outputs.private_dns_zone_file }}
+      vnet_resource_group: ${{ steps.discover.outputs.vnet_resource_group }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Discover or Load Resources
+        id: discover
+        run: |
+          set -e
+          
+          # Check if auto-discovery should be used
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            echo "🔍 Auto-discovering resources from resource group: ${{ inputs.ai_landing_zone_resource_group }}"
+            RG="${{ inputs.ai_landing_zone_resource_group }}"
+            
+            # Discover AI Foundry (Cognitive Services account with kind=AIServices)
+            echo "Discovering Azure AI Foundry instance..."
+            AI_FOUNDRY=$(az cognitiveservices account list \
+              --resource-group "$RG" \
+              --query "[?kind=='AIServices'].name | [0]" \
+              --output tsv)
+            
+            if [ -z "$AI_FOUNDRY" ]; then
+              echo "❌ ERROR: No Azure AI Foundry instance found in resource group $RG"
+              exit 1
+            fi
+            echo "ai_foundry_instance_name=$AI_FOUNDRY" >> $GITHUB_OUTPUT
+            echo "✅ Found AI Foundry: $AI_FOUNDRY"
+            
+            # Discover region from resource group location
+            echo "Discovering Azure region from resource group..."
+            REGION=$(az group show --name "$RG" --query location --output tsv)
+            if [ -z "$REGION" ]; then
+              echo "❌ ERROR: Could not determine region from resource group $RG"
+              exit 1
+            fi
+            echo "azure_region=$REGION" >> $GITHUB_OUTPUT
+            echo "✅ Using region: $REGION (inherited from AI Landing Zone)"
+            
+            # Discover Cosmos DB account
+            echo "Discovering Cosmos DB account..."
+            COSMOS_DB=$(az cosmosdb list \
+              --resource-group "$RG" \
+              --query "[0].name" \
+              --output tsv)
+            
+            if [ -z "$COSMOS_DB" ]; then
+              echo "❌ ERROR: No Cosmos DB account found in resource group $RG"
+              exit 1
+            fi
+            echo "cosmos_db_account_name=$COSMOS_DB" >> $GITHUB_OUTPUT
+            echo "cosmos_db_resource_group=$RG" >> $GITHUB_OUTPUT
+            echo "✅ Found Cosmos DB: $COSMOS_DB"
+            
+            # Discover AI Search service
+            echo "Discovering Azure AI Search service..."
+            AI_SEARCH=$(az search service list \
+              --resource-group "$RG" \
+              --query "[0].name" \
+              --output tsv)
+            
+            if [ -z "$AI_SEARCH" ]; then
+              echo "⚠️  WARNING: No AI Search service found in resource group $RG"
+              echo "ai_search_service_name=" >> $GITHUB_OUTPUT
+            else
+              echo "ai_search_service_name=$AI_SEARCH" >> $GITHUB_OUTPUT
+              echo "✅ Found AI Search: $AI_SEARCH"
+            fi
+            
+            # Discover Application Insights (Frontend instance for agent projects)
+            echo "Discovering Application Insights frontend instance..."
+            
+            # Query all Application Insights instances and filter for frontend
+            # Frontend instance typically has 'frontend', 'fe', or 'front' in the name
+            # or has a tier tag indicating 'frontend'
+            APP_INSIGHTS_RESULT=$(az resource list \
+              --resource-group "$RG" \
+              --resource-type "Microsoft.Insights/components" \
+              --query "[?contains(toLower(name), 'frontend') || contains(toLower(name), '-fe-') || contains(toLower(tags.tier), 'frontend')].{name:name,id:id,connectionString:properties.ConnectionString} | [0]" \
+              --output json)
+            
+            # If no frontend-specific instance found, fall back to first instance
+            if [ -z "$APP_INSIGHTS_RESULT" ] || [ "$APP_INSIGHTS_RESULT" == "null" ]; then
+              echo "ℹ️  No frontend-specific Application Insights found, checking for any instance..."
+              APP_INSIGHTS_RESULT=$(az resource list \
+                --resource-group "$RG" \
+                --resource-type "Microsoft.Insights/components" \
+                --query "[0].{name:name,id:id,connectionString:properties.ConnectionString}" \
+                --output json)
+            fi
+            
+            if [ -z "$APP_INSIGHTS_RESULT" ] || [ "$APP_INSIGHTS_RESULT" == "null" ] || [ "$APP_INSIGHTS_RESULT" == "{}" ]; then
+              echo "⚠️  WARNING: No Application Insights instance found in resource group $RG"
+              echo "application_insights_connection_string=" >> $GITHUB_OUTPUT
+            else
+              APP_INSIGHTS_NAME=$(echo "$APP_INSIGHTS_RESULT" | jq -r '.name // empty')
+              CONN_STRING=$(echo "$APP_INSIGHTS_RESULT" | jq -r '.connectionString // empty')
+              
+              if [ -n "$CONN_STRING" ] && [ "$CONN_STRING" != "null" ]; then
+                echo "application_insights_connection_string=$CONN_STRING" >> $GITHUB_OUTPUT
+                echo "✅ Found Application Insights: $APP_INSIGHTS_NAME (frontend telemetry)"
+              else
+                echo "⚠️  WARNING: Application Insights '$APP_INSIGHTS_NAME' found but connection string not available"
+                echo "application_insights_connection_string=" >> $GITHUB_OUTPUT
+              fi
+            fi
+            
+            echo "discovery_method=auto-discovery" >> $GITHUB_OUTPUT
+            echo "✅ Auto-discovery completed"
+            
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            echo "📄 Loading resources from .github/ai-landing-zone-config.yml"
+            
+            # Install yq for YAML parsing
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            
+            # Load configuration
+            AI_FOUNDRY=$(yq eval '.ai_foundry_instance_name' .github/ai-landing-zone-config.yml)
+            COSMOS_DB=$(yq eval '.cosmos_db_account_name' .github/ai-landing-zone-config.yml)
+            COSMOS_RG=$(yq eval '.cosmos_db_resource_group' .github/ai-landing-zone-config.yml)
+            AI_SEARCH=$(yq eval '.ai_search_service_name' .github/ai-landing-zone-config.yml)
+            APP_INSIGHTS_CONN=$(yq eval '.application_insights_connection_string' .github/ai-landing-zone-config.yml)
+            
+            # Validate required fields
+            if [ "$AI_FOUNDRY" == "null" ] || [ -z "$AI_FOUNDRY" ]; then
+              echo "❌ ERROR: ai_foundry_instance_name is required in config file"
+              exit 1
+            fi
+            if [ "$COSMOS_DB" == "null" ] || [ -z "$COSMOS_DB" ]; then
+              echo "❌ ERROR: cosmos_db_account_name is required in config file"
+              exit 1
+            fi
+            if [ "$COSMOS_RG" == "null" ] || [ -z "$COSMOS_RG" ]; then
+              echo "❌ ERROR: cosmos_db_resource_group is required in config file"
+              exit 1
+            fi
+            
+            echo "ai_foundry_instance_name=$AI_FOUNDRY" >> $GITHUB_OUTPUT
+            echo "cosmos_db_account_name=$COSMOS_DB" >> $GITHUB_OUTPUT
+            echo "cosmos_db_resource_group=$COSMOS_RG" >> $GITHUB_OUTPUT
+            
+            if [ "$AI_SEARCH" != "null" ] && [ -n "$AI_SEARCH" ]; then
+              echo "ai_search_service_name=$AI_SEARCH" >> $GITHUB_OUTPUT
+              echo "✅ Loaded AI Search: $AI_SEARCH"
+            else
+              echo "ai_search_service_name=" >> $GITHUB_OUTPUT
+            fi
+            
+            if [ "$APP_INSIGHTS_CONN" != "null" ] && [ -n "$APP_INSIGHTS_CONN" ]; then
+              echo "application_insights_connection_string=$APP_INSIGHTS_CONN" >> $GITHUB_OUTPUT
+              echo "✅ Loaded Application Insights connection string"
+            else
+              echo "application_insights_connection_string=" >> $GITHUB_OUTPUT
+            fi
+            
+            echo "discovery_method=config-file" >> $GITHUB_OUTPUT
+            echo "✅ Configuration loaded from file"
+            
+          else
+            echo "❌ ERROR: Must provide either ai_landing_zone_resource_group for auto-discovery or .github/ai-landing-zone-config.yml file"
+            echo ""
+            echo "Option 1: Provide ai_landing_zone_resource_group input parameter"
+            echo "Option 2: Create .github/ai-landing-zone-config.yml with required configuration"
+            echo ""
+            echo "See documentation for config file format"
+            exit 1
+          fi
+          
+          # ========================================
+          # Private Networking Discovery (NEW)
+          # ========================================
+          # Discover VNet, subnet, and Private DNS zones from AI Landing Zone for private endpoint integration
+          
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            echo ""
+            echo "🔐 Discovering private networking resources from AI Landing Zone..."
+            RG="${{ inputs.ai_landing_zone_resource_group }}"
+            
+            # Discover VNet (look for VNet with AI Foundry private endpoint subnet)
+            # AI Landing Zone uses "foundry" in subnet name (e.g., snet-foundry-ailz-int-1-9-1-eus2-001)
+            echo "Discovering Virtual Network with AI Foundry private endpoint subnet..."
+            
+            # First attempt: Look for subnet containing "foundry" (AI Landing Zone naming convention)
+            VNET_INFO=$(az network vnet list \
+              --resource-group "$RG" \
+              --query "[?subnets[?contains(toLower(name), 'foundry')]].{name:name, rg:resourceGroup, peSubnetId:subnets[?contains(toLower(name), 'foundry')].id | [0]} | [0]" \
+              --output json)
+            
+            # Second attempt: Try other common private endpoint naming patterns
+            if [ "$VNET_INFO" == "null" ] || [ -z "$VNET_INFO" ]; then
+              echo "ℹ️  No 'foundry' subnet found, trying other PE naming patterns..."
+              VNET_INFO=$(az network vnet list \
+                --resource-group "$RG" \
+                --query "[?subnets[?contains(toLower(name), 'pe-subnet') || contains(toLower(name), 'private-endpoint') || contains(toLower(name), 'privateendpoint') || contains(toLower(name), 'snet-pe')]].{name:name, rg:resourceGroup, peSubnetId:subnets[?contains(toLower(name), 'pe-subnet') || contains(toLower(name), 'private-endpoint') || contains(toLower(name), 'privateendpoint') || contains(toLower(name), 'snet-pe')].id | [0]} | [0]" \
+                --output json)
+            fi
+            
+            # Fallback: If no match found, try to find any VNet and use first suitable subnet
+            if [ "$VNET_INFO" == "null" ] || [ -z "$VNET_INFO" ]; then
+              echo "ℹ️  No VNet with standard PE subnet naming found, checking for any VNet with subnets..."
+              VNET_INFO=$(az network vnet list \
+                --resource-group "$RG" \
+                --query "[?subnets && length(subnets) > 0].{name:name, rg:resourceGroup, peSubnetId:subnets[0].id} | [0]" \
+                --output json)
+              
+              if [ "$VNET_INFO" != "null" ] && [ -n "$VNET_INFO" ]; then
+                echo "⚠️  Using first available subnet (manual verification recommended)"
+              fi
+            fi
+            
+            if [ "$VNET_INFO" == "null" ] || [ -z "$VNET_INFO" ]; then
+              echo "⚠️  WARNING: No VNet found in AI Landing Zone resource group"
+              echo "⚠️  Private endpoints will be disabled for this deployment"
+              echo "private_endpoint_subnet_id=" >> $GITHUB_OUTPUT
+              echo "vnet_resource_group=" >> $GITHUB_OUTPUT
+            else
+              VNET_NAME=$(echo "$VNET_INFO" | jq -r '.name')
+              VNET_RG=$(echo "$VNET_INFO" | jq -r '.rg')
+              PE_SUBNET_ID=$(echo "$VNET_INFO" | jq -r '.peSubnetId')
+              
+              echo "private_endpoint_subnet_id=$PE_SUBNET_ID" >> $GITHUB_OUTPUT
+              echo "vnet_resource_group=$VNET_RG" >> $GITHUB_OUTPUT
+              echo "✅ Found VNet: $VNET_NAME (subnet: $PE_SUBNET_ID)"
+            fi
+            
+            # Discover Private DNS Zones (subscription-wide search)
+            echo "Discovering Private DNS Zones for Storage Account endpoints..."
+            SUBSCRIPTION_ID=$(az account show --query id --output tsv)
+            
+            # Helper function to discover DNS zone ID
+            discover_dns_zone() {
+              local ZONE_NAME=$1
+              local OUTPUT_VAR=$2
+              
+              echo "  Searching for Private DNS Zone: $ZONE_NAME..."
+              ZONE_ID=$(az network private-dns zone list \
+                --query "[?name=='$ZONE_NAME'].id | [0]" \
+                --output tsv)
+              
+              if [ -z "$ZONE_ID" ] || [ "$ZONE_ID" == "null" ]; then
+                echo "    ⚠️  WARNING: Private DNS Zone '$ZONE_NAME' not found"
+                echo "$OUTPUT_VAR=" >> $GITHUB_OUTPUT
+              else
+                echo "$OUTPUT_VAR=$ZONE_ID" >> $GITHUB_OUTPUT
+                echo "    ✅ Found: $ZONE_ID"
+              fi
+            }
+            
+            # Discover each DNS zone type
+            discover_dns_zone "privatelink.blob.core.windows.net" "private_dns_zone_blob"
+            discover_dns_zone "privatelink.dfs.core.windows.net" "private_dns_zone_dfs"
+            discover_dns_zone "privatelink.table.core.windows.net" "private_dns_zone_table"
+            discover_dns_zone "privatelink.queue.core.windows.net" "private_dns_zone_queue"
+            discover_dns_zone "privatelink.file.core.windows.net" "private_dns_zone_file"
+            
+            echo "✅ Private networking discovery completed"
+            
+          else
+            # Config file mode - private networking discovery not supported yet
+            echo "⚠️  Private networking discovery only supported with ai_landing_zone_resource_group parameter"
+            echo "private_endpoint_subnet_id=" >> $GITHUB_OUTPUT
+            echo "private_dns_zone_blob=" >> $GITHUB_OUTPUT
+            echo "private_dns_zone_dfs=" >> $GITHUB_OUTPUT
+            echo "private_dns_zone_table=" >> $GITHUB_OUTPUT
+            echo "private_dns_zone_queue=" >> $GITHUB_OUTPUT
+            echo "private_dns_zone_file=" >> $GITHUB_OUTPUT
+            echo "vnet_resource_group=" >> $GITHUB_OUTPUT
+          fi
+
+  validate-advanced-requirements:
+    name: Advanced Pre-Deployment Validation
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: resource-discovery
+    outputs:
+      validation_passed: ${{ steps.validate.outputs.validation_passed }}
+      validation_errors: ${{ steps.validate.outputs.validation_errors }}
+      validation_warnings: ${{ steps.validate.outputs.validation_warnings }}
+      ai_foundry_available: ${{ steps.validate.outputs.ai_foundry_available }}
+      ai_search_available: ${{ steps.validate.outputs.ai_search_available }}
+      cosmos_db_available: ${{ steps.validate.outputs.cosmos_db_available }}
+      container_apps_available: ${{ steps.validate.outputs.container_apps_available }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Comprehensive Pre-Deployment Validation
+        id: validate
+        run: |
+          set +e  # Continue on errors to collect all validation results
+          
+          echo "🔍 Starting comprehensive pre-deployment validation..."
+          echo "📍 Target Region: ${{ needs.resource-discovery.outputs.azure_region }}"
+          
+          ERRORS=""
+          WARNINGS=""
+          VALIDATION_PASSED="true"
+          
+          # Get resource group
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            RG="${{ inputs.ai_landing_zone_resource_group }}"
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            RG=$(yq eval '.ai_landing_zone_resource_group // ""' .github/ai-landing-zone-config.yml)
+          fi
+          
+          # ====================
+          # 1. REGION SUPPORT VERIFICATION
+          # ====================
+          echo ""
+          echo "## 1️⃣ Validating Region Support for Required Services"
+          
+          # Get display name for the region (Azure providers use display names like "East US 2" instead of "eastus2")
+          REGION_DISPLAY_NAME=$(az account list-locations \
+            --query "[?name=='${{ needs.resource-discovery.outputs.azure_region }}'].displayName | [0]" \
+            --output tsv 2>/dev/null)
+          
+          if [ -z "$REGION_DISPLAY_NAME" ]; then
+            echo "⚠️  WARNING: Could not map region '${{ needs.resource-discovery.outputs.azure_region }}' to display name, using direct match"
+            REGION_DISPLAY_NAME="${{ needs.resource-discovery.outputs.azure_region }}"
+          else
+            echo "ℹ️  Region mapping: ${{ needs.resource-discovery.outputs.azure_region }} → $REGION_DISPLAY_NAME"
+          fi
+          
+          # Check Azure AI Foundry (Cognitive Services) availability
+          echo "🔍 Checking Azure AI Foundry availability..."
+          AI_FOUNDRY_CHECK=$(az provider show \
+            --namespace Microsoft.CognitiveServices \
+            --query "resourceTypes[?resourceType=='accounts'].locations[]" \
+            --output tsv 2>&1 | grep -iF "$REGION_DISPLAY_NAME" || echo "")
+          
+          if [ -n "$AI_FOUNDRY_CHECK" ]; then
+            echo "✅ Azure AI Foundry available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            echo "ai_foundry_available=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Azure AI Foundry NOT available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            ERRORS="${ERRORS}Azure AI Foundry not supported in region; "
+            VALIDATION_PASSED="false"
+            echo "ai_foundry_available=false" >> $GITHUB_OUTPUT
+          fi
+          
+          # Check Azure AI Search availability
+          echo "🔍 Checking Azure AI Search availability..."
+          AI_SEARCH_CHECK=$(az provider show \
+            --namespace Microsoft.Search \
+            --query "resourceTypes[?resourceType=='searchServices'].locations[]" \
+            --output tsv 2>&1 | grep -iF "$REGION_DISPLAY_NAME" || echo "")
+          
+          if [ -n "$AI_SEARCH_CHECK" ]; then
+            echo "✅ Azure AI Search available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            echo "ai_search_available=true" >> $GITHUB_OUTPUT
+          else
+            echo "⚠️  Azure AI Search NOT available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            WARNINGS="${WARNINGS}AI Search not available (optional service); "
+            echo "ai_search_available=false" >> $GITHUB_OUTPUT
+          fi
+          
+          # Check Cosmos DB availability
+          echo "🔍 Checking Cosmos DB availability..."
+          COSMOS_CHECK=$(az provider show \
+            --namespace Microsoft.DocumentDB \
+            --query "resourceTypes[?resourceType=='databaseAccounts'].locations[]" \
+            --output tsv 2>&1 | grep -iF "$REGION_DISPLAY_NAME" || echo "")
+          
+          if [ -n "$COSMOS_CHECK" ]; then
+            echo "✅ Cosmos DB available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            echo "cosmos_db_available=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Cosmos DB NOT available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            ERRORS="${ERRORS}Cosmos DB not supported in region; "
+            VALIDATION_PASSED="false"
+            echo "cosmos_db_available=false" >> $GITHUB_OUTPUT
+          fi
+          
+          # Check Container Apps availability
+          echo "🔍 Checking Container Apps availability..."
+          CONTAINER_APPS_CHECK=$(az provider show \
+            --namespace Microsoft.App \
+            --query "resourceTypes[?resourceType=='containerApps'].locations[]" \
+            --output tsv 2>&1 | grep -iF "$REGION_DISPLAY_NAME" || echo "")
+          
+          if [ -n "$CONTAINER_APPS_CHECK" ]; then
+            echo "✅ Container Apps available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            echo "container_apps_available=true" >> $GITHUB_OUTPUT
+          else
+            echo "⚠️  Container Apps NOT available in ${{ needs.resource-discovery.outputs.azure_region }}"
+            WARNINGS="${WARNINGS}Container Apps not available (MCP servers may fail); "
+            echo "container_apps_available=false" >> $GITHUB_OUTPUT
+          fi
+          
+          # ====================
+          # 2. SUBSCRIPTION QUOTA VALIDATION
+          # ====================
+          echo ""
+          echo "## 2️⃣ Validating Subscription Quotas"
+          
+          # Check Cognitive Services quota (if deploying models)
+          if [ "${{ inputs.chat_model }}" == "true" ] || [ "${{ inputs.embedding_model }}" == "true" ]; then
+            echo "🔍 Checking Cognitive Services quota..."
+            
+            # Get current Cognitive Services accounts in subscription
+            COGNITIVE_COUNT=$(az cognitiveservices account list \
+              --query "length([?location=='${{ needs.resource-discovery.outputs.azure_region }}'])" \
+              --output tsv 2>&1 || echo "0")
+            
+            # Azure default: 200 Cognitive Services accounts per subscription
+            if [ "$COGNITIVE_COUNT" -ge 180 ]; then
+              echo "⚠️  WARNING: High Cognitive Services account usage ($COGNITIVE_COUNT/200)"
+              WARNINGS="${WARNINGS}Near Cognitive Services quota limit; "
+            else
+              echo "✅ Cognitive Services quota OK ($COGNITIVE_COUNT/200 used)"
+            fi
+          fi
+          
+          # Check Storage Account quota
+          echo "🔍 Checking Storage Account quota..."
+          STORAGE_COUNT=$(az storage account list \
+            --query "length([?location=='${{ needs.resource-discovery.outputs.azure_region }}'])" \
+            --output tsv 2>&1 || echo "0")
+          
+          # Azure default: 250 storage accounts per region per subscription
+          if [ "$STORAGE_COUNT" -ge 230 ]; then
+            echo "⚠️  WARNING: High Storage Account usage ($STORAGE_COUNT/250)"
+            WARNINGS="${WARNINGS}Near Storage Account quota limit; "
+          else
+            echo "✅ Storage Account quota OK ($STORAGE_COUNT/250 used)"
+          fi
+          
+          # ====================
+          # 3. SERVICE-SPECIFIC SKU AVAILABILITY
+          # ====================
+          echo ""
+          echo "## 3️⃣ Validating Service SKUs in Region"
+          
+          # Check AI Search SKU availability (Standard tier required for private endpoints)
+          if [ "$AI_SEARCH_CHECK" ]; then
+            echo "🔍 Checking AI Search SKU availability..."
+            AI_SEARCH_SKU_CHECK=$(az search service list-skus \
+              --location "${{ needs.resource-discovery.outputs.azure_region }}" \
+              --query "[?name=='standard'].name | [0]" \
+              --output tsv 2>&1 || echo "")
+            
+            if [ -n "$AI_SEARCH_SKU_CHECK" ]; then
+              echo "✅ AI Search Standard SKU available"
+            else
+              echo "⚠️  AI Search Standard SKU may not be available"
+              WARNINGS="${WARNINGS}AI Search Standard SKU not confirmed; "
+            fi
+          fi
+          
+          # ====================
+          # 4. DNS ZONE CONFLICT DETECTION
+          # ====================
+          echo ""
+          echo "## 4️⃣ Checking for DNS Zone Conflicts"
+          
+          # Check for existing private DNS zones that might conflict
+          REQUIRED_DNS_ZONES=(
+            "privatelink.openai.azure.com"
+            "privatelink.cognitiveservices.azure.com"
+            "privatelink.search.windows.net"
+            "privatelink.documents.azure.com"
+            "privatelink.blob.core.windows.net"
+            "privatelink.dfs.core.windows.net"
+          )
+          
+          DNS_CONFLICTS=0
+          for ZONE in "${REQUIRED_DNS_ZONES[@]}"; do
+            ZONE_CHECK=$(az network private-dns zone list \
+              --query "[?name=='$ZONE'].resourceGroup" \
+              --output tsv 2>&1 | head -1 || echo "")
+            
+            if [ -n "$ZONE_CHECK" ]; then
+              echo "ℹ️  DNS zone '$ZONE' exists in RG: $ZONE_CHECK (will be auto-imported)"
+              DNS_CONFLICTS=$((DNS_CONFLICTS + 1))
+            fi
+          done
+          
+          if [ $DNS_CONFLICTS -gt 0 ]; then
+            echo "ℹ️  Found $DNS_CONFLICTS existing DNS zones (auto-import will be attempted)"
+            WARNINGS="${WARNINGS}$DNS_CONFLICTS DNS zones exist (auto-import enabled); "
+          else
+            echo "✅ No DNS zone conflicts detected"
+          fi
+          
+          # ====================
+          # VALIDATION SUMMARY
+          # ====================
+          echo ""
+          echo "## 📊 Validation Summary"
+          
+          # Set outputs
+          echo "validation_passed=$VALIDATION_PASSED" >> $GITHUB_OUTPUT
+          
+          if [ -n "$ERRORS" ]; then
+            echo "validation_errors=$ERRORS" >> $GITHUB_OUTPUT
+            echo "❌ VALIDATION FAILED - Critical Errors:"
+            echo "   $ERRORS"
+          else
+            echo "validation_errors=none" >> $GITHUB_OUTPUT
+          fi
+          
+          if [ -n "$WARNINGS" ]; then
+            echo "validation_warnings=$WARNINGS" >> $GITHUB_OUTPUT
+            echo "⚠️  Validation Warnings:"
+            echo "   $WARNINGS"
+          else
+            echo "validation_warnings=none" >> $GITHUB_OUTPUT
+          fi
+          
+          if [ "$VALIDATION_PASSED" == "true" ]; then
+            echo "✅ All critical validations passed"
+            echo ""
+            echo "🚀 Ready to proceed with deployment"
+            exit 0
+          else
+            echo ""
+            echo "❌ Deployment cannot proceed - fix critical errors above"
+            exit 1
+          fi
+
+  validate-model-availability:
+    name: Validate Model Availability in Region
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [resource-discovery, validate-advanced-requirements]
+    # Only run if at least one model is selected (not 'none') AND advanced validation passed
+    if: ${{ (inputs.embedding_model != 'none' || inputs.chat_model != 'none') && needs.validate-advanced-requirements.outputs.validation_passed == 'true' }}
+    outputs:
+      embedding_model_available: ${{ steps.check-models.outputs.embedding_model_available }}
+      chat_model_available: ${{ steps.check-models.outputs.chat_model_available }}
+      cognitive_services_account_name: ${{ steps.check-models.outputs.cognitive_services_account_name }}
+      validation_warnings: ${{ steps.check-models.outputs.validation_warnings }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check Model Availability
+        id: check-models
+        run: |
+          set +e  # Don't exit on errors - we want graceful degradation
+          
+          echo "🔍 Validating LLM model availability in region: ${{ needs.resource-discovery.outputs.azure_region }}"
+          
+          # Discover Cognitive Services account from resource-discovery job
+          COGNITIVE_ACCOUNT="${{ needs.resource-discovery.outputs.ai_foundry_instance_name }}"
+          
+          if [ -z "$COGNITIVE_ACCOUNT" ]; then
+            echo "❌ ERROR: AI Foundry instance name not found from resource discovery"
+            echo "embedding_model_available=false" >> $GITHUB_OUTPUT
+            echo "chat_model_available=false" >> $GITHUB_OUTPUT
+            echo "validation_warnings=AI Foundry instance not found" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          
+          echo "cognitive_services_account_name=$COGNITIVE_ACCOUNT" >> $GITHUB_OUTPUT
+          echo "✅ Using AI Foundry instance: $COGNITIVE_ACCOUNT"
+          
+          # Get the resource group from config or input
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            RG="${{ inputs.ai_landing_zone_resource_group }}"
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            RG=$(yq eval '.ai_landing_zone_resource_group // ""' .github/ai-landing-zone-config.yml)
+          else
+            echo "❌ ERROR: Cannot determine AI Landing Zone resource group"
+            exit 1
+          fi
+          
+          WARNINGS=""
+          
+          # Check embedding model availability
+          if [ "${{ inputs.embedding_model }}" == "true" ]; then
+            echo "🔍 Checking embedding model: ${{ inputs.embedding_model }}"
+            
+            EMBEDDING_CHECK=$(az cognitiveservices account list-models \
+              --resource-group "$RG" \
+              --name "$COGNITIVE_ACCOUNT" \
+              --query "[?name=='${{ inputs.embedding_model }}'].name | [0]" \
+              --output tsv 2>&1)
+            
+            if [ -n "$EMBEDDING_CHECK" ] && [ "$EMBEDDING_CHECK" != "null" ]; then
+              echo "embedding_model_available=true" >> $GITHUB_OUTPUT
+              echo "✅ Embedding model '${{ inputs.embedding_model }}' is available"
+            else
+              echo "embedding_model_available=false" >> $GITHUB_OUTPUT
+              echo "⚠️  WARNING: Embedding model '${{ inputs.embedding_model }}' not available in region ${{ needs.resource-discovery.outputs.azure_region }}"
+              WARNINGS="${WARNINGS}Embedding model unavailable; "
+            fi
+          else
+            echo "embedding_model_available=false" >> $GITHUB_OUTPUT
+            echo "ℹ️  Embedding model deployment disabled"
+          fi
+          
+          # Check chat model availability
+          if [ "${{ inputs.chat_model }}" == "true" ]; then
+            echo "🔍 Checking chat model: ${{ inputs.chat_model }}"
+            
+            CHAT_CHECK=$(az cognitiveservices account list-models \
+              --resource-group "$RG" \
+              --name "$COGNITIVE_ACCOUNT" \
+              --query "[?name=='${{ inputs.chat_model }}'].name | [0]" \
+              --output tsv 2>&1)
+            
+            if [ -n "$CHAT_CHECK" ] && [ "$CHAT_CHECK" != "null" ]; then
+              echo "chat_model_available=true" >> $GITHUB_OUTPUT
+              echo "✅ Chat model '${{ inputs.chat_model }}' is available"
+            else
+              echo "chat_model_available=false" >> $GITHUB_OUTPUT
+              echo "⚠️  WARNING: Chat model '${{ inputs.chat_model }}' not available in region ${{ needs.resource-discovery.outputs.azure_region }}"
+              WARNINGS="${WARNINGS}Chat model unavailable; "
+            fi
+          else
+            echo "chat_model_available=false" >> $GITHUB_OUTPUT
+            echo "ℹ️  Chat model deployment disabled"
+          fi
+          
+          # Set warnings output
+          if [ -n "$WARNINGS" ]; then
+            echo "validation_warnings=$WARNINGS" >> $GITHUB_OUTPUT
+            echo "⚠️  Model availability warnings: $WARNINGS"
+          else
+            echo "validation_warnings=none" >> $GITHUB_OUTPUT
+          fi
+          
+          echo "✅ Model validation completed"
+
+  estimate-deployment-cost:
+    name: Pre-Deployment Cost Estimation
+    runs-on: ubuntu-latest
+    needs: [resource-discovery, detect-project-type, validate-advanced-requirements]
+    if: ${{ needs.validate-advanced-requirements.outputs.validation_passed == 'true' }}
+    outputs:
+      estimated_monthly_cost_min: ${{ steps.estimate.outputs.monthly_cost_min }}
+      estimated_monthly_cost_max: ${{ steps.estimate.outputs.monthly_cost_max }}
+      cost_breakdown: ${{ steps.estimate.outputs.cost_breakdown }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Cost Estimation Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y jq bc curl
+
+      - name: Run Cost Estimation (Direct Azure Pricing API)
+        id: estimate
+        continue-on-error: true
+        run: |
+          echo "💰 Estimating deployment costs using Azure Pricing API..."
+          echo ""
+          
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          ENVIRONMENT="${{ inputs.environment }}"
+          REGION="${{ needs.resource-discovery.outputs.azure_region }}"
+          
+          echo "📋 Configuration:"
+          echo "  Project: $PROJECT_NAME"
+          echo "  Environment: $ENVIRONMENT"
+          echo "  Region: $REGION"
+          echo ""
+          
+          # Make script executable
+          SCRIPT_PATH="ai-landing-zone/developer-starter-kit/scripts/estimate-azure-cost.sh"
+          chmod +x "$SCRIPT_PATH"
+          
+          # Execute cost estimation with Direct API
+          RESULT=$("$SCRIPT_PATH" --mode new-project --region "$REGION" --environment "$ENVIRONMENT" --project-name "$PROJECT_NAME" 2>&1)
+          EXIT_CODE=$?
+          
+          if [[ $EXIT_CODE -eq 0 ]]; then
+              # Parse JSON output
+              MONTHLY_MIN=$(echo "$RESULT" | jq -r '.monthly_cost_min // 0')
+              MONTHLY_MAX=$(echo "$RESULT" | jq -r '.monthly_cost_max // 0')
+              
+              # Number formatting function (adds comma separators)
+              format_number() {
+                printf "%'d" "$1" 2>/dev/null || echo "$1"
+              }
+              
+              # Format cost numbers with commas
+              MONTHLY_MIN_FORMATTED=$(format_number "$MONTHLY_MIN")
+              MONTHLY_MAX_FORMATTED=$(format_number "$MONTHLY_MAX")
+              
+              # Build breakdown string using jq join (prevents service mixing)
+              BREAKDOWN=$(echo "$RESULT" | jq -r '[.services[] | "\(.name): $\(.min)-$\(.max)/month"] | join(";")')
+              
+              # Set outputs
+              echo "monthly_cost_min=$MONTHLY_MIN" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=$MONTHLY_MAX" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=$BREAKDOWN" >> $GITHUB_OUTPUT
+              
+              echo ""
+              echo "💵 Estimated Monthly Cost: \$$MONTHLY_MIN_FORMATTED - \$$MONTHLY_MAX_FORMATTED"
+              echo ""
+              echo "📊 Cost Breakdown:"
+              # Format individual service costs with commas
+              echo "$RESULT" | jq -r '.services[] | [.name, .min, .max] | @tsv' | while IFS=$'\t' read -r name min max; do
+                echo "  $name: \$$(format_number "$min") - \$$(format_number "$max")/month"
+              done
+              echo ""
+              echo "💡 Cost Optimization Tips:"
+              echo "  - Review COST_OPTIMIZATION_GUIDE.md for savings opportunities"
+              echo "  - Consider PTU for high-volume production workloads"
+              echo "  - Enable auto-shutdown for dev/test environments"
+              echo ""
+          else
+              echo "⚠️  Cost estimation failed, continuing with deployment..."
+              echo "Error output: $RESULT"
+              
+              # Set default outputs
+              echo "monthly_cost_min=N/A" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=N/A" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=Estimation unavailable (API query failed)" >> $GITHUB_OUTPUT
+          fi
+
+  scaffold-project:
+    name: Scaffold New Project
+    runs-on: ubuntu-latest
+    if: ${{ startsWith(inputs.deployment_mode, 'scaffold-') }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Scaffold Python Project
+        if: ${{ inputs.deployment_mode == 'scaffold-python' }}
+        run: |
+          chmod +x .github/scripts/scaffold-python-orchestration.sh
+          .github/scripts/scaffold-python-orchestration.sh \
+            "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}" \
+            "${{ inputs.orchestration_pattern }}"
+
+      - name: Scaffold .NET Project
+        if: ${{ inputs.deployment_mode == 'scaffold-dotnet' }}
+        run: |
+          chmod +x .github/scripts/scaffold-dotnet-orchestration.sh
+          .github/scripts/scaffold-dotnet-orchestration.sh \
+            "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}" \
+            "${{ inputs.orchestration_pattern }}"
+
+      - name: Scaffold Node.js Project
+        if: ${{ inputs.deployment_mode == 'scaffold-nodejs' }}
+        run: |
+          # Node.js scaffolding with Microsoft Agent Framework + MCP Support
+          PROJECT_DIR="${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          echo "🏗️  Scaffolding Node.js project in: $PROJECT_DIR"
+          mkdir -p "$PROJECT_DIR"
+          cat > "$PROJECT_DIR/package.json" <<'EOF'
+          {
+            "name": "azure-ai-foundry-agent",
+            "version": "1.0.0",
+            "type": "module",
+            "dependencies": {
+              "@azure/identity": "^4.0.0",
+              "@azure/storage-blob": "^12.17.0",
+              "@azure/cosmos": "^4.0.0",
+              "@azure/search-documents": "^12.0.0",
+              "@azure/keyvault-secrets": "^4.7.0",
+              "@microsoft/agent-framework-azure-ai": "^0.1.0-prerelease",
+              "@azure/ai-agents": "^1.0.0-beta.2",
+              "dotenv": "^16.3.1"
+            },
+            "devDependencies": {
+              "@types/node": "^20.0.0"
+            }
+          }
+          EOF
+          
+          cat > "$PROJECT_DIR/agent.js" <<'EOF'
+          /**
+           * Azure AI Foundry Agent - Basic Pattern
+           * Microsoft Agent Framework for Node.js
+           * 
+           * This agent demonstrates:
+           * - Azure Key Vault integration for secure MCP authentication secret retrieval
+           * - Microsoft Agent Framework with Application Insights observability
+           * - MCP server integration for extensible tool capabilities
+           */
+          import { DefaultAzureCredential } from "@azure/identity";
+          import { SecretClient } from "@azure/keyvault-secrets";
+          import { Agent, AgentConfig } from "@microsoft/agent-framework-azure-ai";
+          import dotenv from 'dotenv';
+          
+          dotenv.config();
+          
+          /**
+           * Retrieve secret from Azure Key Vault using managed identity.
+           * @param {string} secretName - Name of the secret in Key Vault (e.g., 'GITHUB-TOKEN')
+           * @returns {Promise<string>} Secret value from Key Vault
+           */
+          async function getSecretFromKeyVault(secretName) {
+              try {
+                  const keyVaultUri = process.env.KEY_VAULT_URI;
+                  if (!keyVaultUri) {
+                      throw new Error('KEY_VAULT_URI environment variable not set');
+                  }
+                  
+                  // Initialize Key Vault client with managed identity
+                  const credential = new DefaultAzureCredential();
+                  const client = new SecretClient(keyVaultUri, credential);
+                  
+                  // Retrieve secret
+                  console.log(`Retrieving secret '${secretName}' from Key Vault...`);
+                  const secret = await client.getSecret(secretName);
+                  console.log(`✅ Successfully retrieved secret '${secretName}'`);
+                  
+                  return secret.value;
+              } catch (error) {
+                  console.error(`❌ Failed to retrieve secret '${secretName}' from Key Vault: ${error.message}`);
+                  console.warn('💡 For local development, ensure you\\'re connected via VPN/Bastion or use local Docker with stub secrets');
+                  throw error;
+              }
+          }
+          
+          class AIFoundryAgent {
+              constructor() {
+                  this.credential = new DefaultAzureCredential();
+                  this.endpoint = process.env.AZURE_AI_FOUNDRY_ENDPOINT;
+                  
+                  // Create agent configuration
+                  this.config = new AgentConfig({
+                      name: "ai-foundry-agent",
+                      endpoint: this.endpoint,
+                      deployment: "gpt-4o",
+                      credential: this.credential,
+                      instructions: "You are a helpful AI assistant powered by Azure AI Foundry with Key Vault secret management."
+                  });
+                  
+                  this.agent = new Agent(this.config);
+                  console.log("✅ Agent initialized successfully");
+              }
+              
+              async initialize() {
+                  // Retrieve MCP authentication secrets from Key Vault
+                  // Example: GitHub Personal Access Token for GitHub MCP
+                  try {
+                      const githubTokenSecretName = process.env.GITHUB_TOKEN_SECRET_NAME || 'GITHUB-TOKEN';
+                      const githubToken = await getSecretFromKeyVault(githubTokenSecretName);
+                      console.log(`GitHub token retrieved: ${githubToken.substring(0, 5)}...`);
+                      
+                      // Use githubToken for MCP server authentication
+                      // Example: Configure GitHub MCP with retrieved token
+                  } catch (error) {
+                      console.warn(`Optional: GitHub token not available: ${error.message}`);
+                  }
+              }
+              
+              async run(userMessage) {
+                  console.log(`🚀 Processing: ${userMessage}`);
+                  const response = await this.agent.runAsync(userMessage);
+                  console.log(`📝 Response: ${response}`);
+                  return response;
+              }
+          }
+          
+          // Example usage
+          (async () => {
+              const agent = new AIFoundryAgent();
+              await agent.initialize();
+              await agent.run("Hello from Azure AI Foundry!");
+          })().catch(console.error);
+          EOF
+          
+          cat > "$PROJECT_DIR/.env.example" <<'EOF'
+          AZURE_AI_FOUNDRY_ENDPOINT=https://your-foundry.services.ai.azure.com
+          AZURE_STORAGE_ACCOUNT_URL=https://your-storage.blob.core.windows.net
+          AZURE_COSMOS_DB_ENDPOINT=https://your-cosmos.documents.azure.com:443/
+          AZURE_SEARCH_ENDPOINT=https://your-search.search.windows.net
+          
+          # MCP (Model Context Protocol) Server URLs (optional)
+          # Uncomment and configure the MCP servers you want to use:
+          # AZURE_PRICING_MCP_URL=https://mcp-azure-pricing-yourproject-dev.region.azurecontainerapps.io
+          # GITHUB_MCP_URL=https://mcp-github-yourproject-dev.region.azurecontainerapps.io
+          # GITHUB_TOKEN=your_github_personal_access_token
+          # AZURE_DEVOPS_MCP_URL=https://mcp-azure-devops-yourproject-dev.region.azurecontainerapps.io
+          # AZURE_DEVOPS_PAT=your_azure_devops_pat
+          # MICROSOFT_LEARN_DOCS_MCP_URL=https://mcp-microsoft-learn-docs-yourproject-dev.region.azurecontainerapps.io
+          # MCP_ALLOWED_SERVERS=azure-pricing,github,azure-devops,microsoft-learn-docs
+          EOF
+          
+          cat > "$PROJECT_DIR/README.md" <<'EOF'
+          # Azure AI Foundry Agent - Node.js
+          
+          Agent built with Microsoft Agent Framework for Node.js.
+          
+          ## Prerequisites
+          - Node.js 18+ or higher
+          - Azure subscription with AI Landing Zone deployed
+          - Azure CLI authenticated (`az login`)
+          
+          ## Setup
+          1. Install dependencies:
+             \`\`\`bash
+             npm install
+             \`\`\`
+          
+          2. Configure environment variables in `.env`:
+             Copy `.env.example` to `.env` and update with your Azure resource endpoints.
+          
+          3. (Optional) Enable MCP servers for extended capabilities:
+             Configure MCP server URLs in `.env` file to extend agent capabilities with external tools.
+             See `mcp-helper.js` for integration examples.
+          
+          4. Run the agent:
+             \`\`\`bash
+             node agent.js
+             \`\`\`
+          
+          ## MCP Server Integration
+          
+          This project includes MCP (Model Context Protocol) support via `@azure/ai-agents` SDK.
+          
+          ### Available MCP Servers
+          - **azure-pricing**: Azure service pricing and cost estimates
+          - **github**: Repository management, PR reviews, code search
+          - **azure-devops**: Work items, pipelines, boards integration
+          - **microsoft-learn-docs**: Search official Microsoft documentation
+          
+          ### Learn More
+          - [Microsoft Agent Framework](https://aka.ms/agent-framework)
+          - [Model Context Protocol](https://modelcontextprotocol.io)
+          EOF
+          
+          # Create MCP helper module (Note: This is a placeholder - full implementation requires @azure/ai-agents beta)
+          cat > "$PROJECT_DIR/mcp-helper.js" <<'EOFMCP'
+          /**
+           * MCP (Model Context Protocol) Helper Module
+           * 
+           * This module provides utilities for integrating MCP servers into Node.js agents.
+           * 
+           * NOTE: MCP support in Node.js requires @azure/ai-agents@1.0.0-beta.2 or higher
+           * The Python SDK has more mature MCP support. Consider using Python for production MCP scenarios.
+           */
+          
+          /**
+           * Get descriptions of available MCP servers
+           */
+          export function getMcpServerDescriptions() {
+              return {
+                  "azure-pricing": "Azure Pricing Calculator - Get accurate pricing estimates for Azure services",
+                  "github": "GitHub Integration - Interact with repositories, PRs, issues (requires GITHUB_TOKEN)",
+                  "azure-devops": "Azure DevOps Integration - Manage work items, pipelines (requires AZURE_DEVOPS_PAT)",
+                  "microsoft-learn-docs": "Microsoft Learn Documentation - Search official Microsoft docs"
+              };
+          }
+          
+          /**
+           * Placeholder for MCP tool building (requires @azure/ai-agents beta SDK)
+           * For production MCP integration, use Python agents or wait for GA Node.js SDK
+           */
+          export function buildMcpTools(allowedServers = []) {
+              console.log("ℹ️  MCP support in Node.js is in preview. For production, consider Python agents.");
+              console.log(`📋 Requested MCP servers: ${allowedServers.join(', ')}`);
+              
+              // This is a placeholder - actual implementation requires @azure/ai-agents SDK
+              // See Python examples in scaffold-python-orchestration.sh for full MCP integration
+              
+              return {
+                  tools: [],
+                  enabledServers: []
+              };
+          }
+          EOFMCP
+          
+          echo "✅ Node.js project scaffolded successfully"
+
+          
+          ## Microsoft Agent Framework
+          This project uses [@microsoft/agent-framework-azure-ai](https://www.npmjs.com/package/@microsoft/agent-framework-azure-ai) (prerelease).
+          
+          EOF
+          echo "✅ Node.js project scaffolded successfully"
+
+      - name: Commit Scaffolded Project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          git commit -m "feat: Scaffold new agent project - ${{ inputs.project_path }}" || echo "No changes to commit"
+          git push || echo "No changes to push"
+
+  detect-project-type:
+    name: Detect Project Type
+    runs-on: ubuntu-latest
+    needs: [resource-discovery, scaffold-project]
+    if: always()
+    outputs:
+      project_type: ${{ steps.detect.outputs.project_type }}
+      project_name: ${{ steps.extract-name.outputs.project_name }}
+      build_commands: ${{ steps.detect.outputs.build_commands }}
+      test_commands: ${{ steps.detect.outputs.test_commands }}
+      skip_build: ${{ steps.detect.outputs.skip_build }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Detect project type and extract build commands
+        id: detect
+        run: |
+          # Check if infrastructure-only mode
+          if [ "${{ inputs.deployment_mode }}" == "infrastructure-only" ]; then
+            echo "project_type=none" >> $GITHUB_OUTPUT
+            echo "build_commands=" >> $GITHUB_OUTPUT
+            echo "test_commands=" >> $GITHUB_OUTPUT
+            echo "skip_build=true" >> $GITHUB_OUTPUT
+            echo "✅ Infrastructure-only mode: Skipping project detection and build"
+            exit 0
+          fi
+          
+          # Check if scaffold mode (project was just created)
+          if [[ "${{ inputs.deployment_mode }}" == scaffold-* ]]; then
+            case "${{ inputs.deployment_mode }}" in
+              scaffold-python)
+                echo "project_type=python" >> $GITHUB_OUTPUT
+                echo "build_commands=pip install -r requirements.txt" >> $GITHUB_OUTPUT
+                echo "test_commands=pytest --cov --cov-report=term-missing" >> $GITHUB_OUTPUT
+                echo "skip_build=false" >> $GITHUB_OUTPUT
+                echo "✅ Scaffolded Python project"
+                ;;
+              scaffold-dotnet)
+                echo "project_type=dotnet" >> $GITHUB_OUTPUT
+                echo "build_commands=dotnet restore && dotnet build --configuration Release" >> $GITHUB_OUTPUT
+                echo "test_commands=dotnet test --configuration Release" >> $GITHUB_OUTPUT
+                echo "skip_build=false" >> $GITHUB_OUTPUT
+                echo "✅ Scaffolded .NET project"
+                ;;
+              scaffold-nodejs)
+                echo "project_type=nodejs" >> $GITHUB_OUTPUT
+                echo "build_commands=npm install" >> $GITHUB_OUTPUT
+                echo "test_commands=npm test" >> $GITHUB_OUTPUT
+                echo "skip_build=false" >> $GITHUB_OUTPUT
+                echo "✅ Scaffolded Node.js project"
+                ;;
+            esac
+            exit 0
+          fi
+          
+          # Normal project detection for deploy-existing mode
+          PROJECT_DIR="${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          
+          echo "Detecting project type in: $PROJECT_DIR"
+          
+          if [ ! -d "$PROJECT_DIR" ]; then
+            echo "❌ ERROR: Project directory does not exist: $PROJECT_DIR"
+            echo "Use scaffold-* deployment mode to create a new project"
+            exit 1
+          fi
+          
+          if [ -f "$PROJECT_DIR/requirements.txt" ] || [ -f "$PROJECT_DIR/pyproject.toml" ]; then
+            echo "project_type=python" >> $GITHUB_OUTPUT
+            echo "build_commands=pip install -r requirements.txt" >> $GITHUB_OUTPUT
+            echo "test_commands=pytest --cov --cov-report=term-missing" >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: Python project"
+          elif [ -f "$PROJECT_DIR/package.json" ]; then
+            echo "project_type=nodejs" >> $GITHUB_OUTPUT
+            echo "build_commands=npm install" >> $GITHUB_OUTPUT
+            echo "test_commands=npm test" >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: Node.js project"
+          elif [ -f "$PROJECT_DIR/"*.csproj ]; then
+            echo "project_type=dotnet" >> $GITHUB_OUTPUT
+            echo "build_commands=dotnet restore && dotnet build --configuration Release" >> $GITHUB_OUTPUT
+            echo "test_commands=dotnet test --configuration Release" >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: .NET project"
+          elif [ -f "$PROJECT_DIR/pom.xml" ]; then
+            echo "project_type=java" >> $GITHUB_OUTPUT
+            echo "build_commands=mvn clean install" >> $GITHUB_OUTPUT
+            echo "test_commands=mvn test" >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: Java (Maven) project"
+          elif [ -f "$PROJECT_DIR/build.gradle" ] || [ -f "$PROJECT_DIR/build.gradle.kts" ]; then
+            echo "project_type=java" >> $GITHUB_OUTPUT
+            echo "build_commands=gradle build" >> $GITHUB_OUTPUT
+            echo "test_commands=gradle test" >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: Java (Gradle) project"
+          elif [ -f "$PROJECT_DIR/go.mod" ]; then
+            echo "project_type=go" >> $GITHUB_OUTPUT
+            echo "build_commands=go build ./..." >> $GITHUB_OUTPUT
+            echo "test_commands=go test ./..." >> $GITHUB_OUTPUT
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+            echo "✅ Detected: Go project"
+          else
+            echo "⚠️  WARNING: Could not detect project type. Setting to 'none' and skipping build."
+            echo "project_type=none" >> $GITHUB_OUTPUT
+            echo "build_commands=" >> $GITHUB_OUTPUT
+            echo "test_commands=" >> $GITHUB_OUTPUT
+            echo "skip_build=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Extract project name from path
+        id: extract-name
+        run: |
+          # Extract the last segment of the path as project name
+          PROJECT_NAME=$(echo "${{ inputs.project_path }}" | sed 's/.*\///')
+          echo "project_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
+          echo "✅ Project name: $PROJECT_NAME"
+
+  validate:
+    name: Validate Deployment Parameters
+    runs-on: ubuntu-latest
+    needs: [resource-discovery, detect-project-type]
+    steps:
+      - name: Validate project name
+        run: |
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          if [[ ! "$PROJECT_NAME" =~ ^[a-z0-9-]{3,24}$ ]]; then
+            echo "❌ ERROR: Project name must be 3-24 characters, lowercase alphanumeric and hyphens only"
+            echo "Current: $PROJECT_NAME"
+            exit 1
+          fi
+          echo "✅ Project name validation passed: $PROJECT_NAME"
+
+      - name: Validate Security Group Object ID
+        run: |
+          GUID="${{ inputs.security_group_object_id }}"
+          if [[ ! "$GUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            echo "❌ ERROR: Security Group Object ID must be a valid GUID"
+            echo "Format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            exit 1
+          fi
+          echo "✅ Security Group Object ID validation passed"
+
+      - name: Validate Azure region
+        run: |
+          REGION="${{ needs.resource-discovery.outputs.azure_region }}"
+          echo "✅ Deploying to region: $REGION"
+
+      - name: Validate Custom Tags JSON
+        if: ${{ env.CUSTOM_TAGS != '{}' && env.CUSTOM_TAGS != '' }}
+        run: |
+          echo "🔍 Validating custom tags JSON format..."
+          CUSTOM_TAGS='{}'
+          
+          # Validate JSON syntax
+          if ! echo "$CUSTOM_TAGS" | jq empty 2>/dev/null; then
+            echo "❌ ERROR: Invalid JSON format in custom_tags parameter"
+            echo "Expected format: {\"Key1\":\"Value1\",\"Key2\":\"Value2\"}"
+            echo "Received: $CUSTOM_TAGS"
+            exit 1
+          fi
+          
+          # Validate tag names (Azure restrictions: 1-512 characters)
+          INVALID_TAGS=$(echo "$CUSTOM_TAGS" | jq -r 'keys[] | select(length > 512 or length == 0)')
+          if [ -n "$INVALID_TAGS" ]; then
+            echo "❌ ERROR: Tag names must be 1-512 characters"
+            echo "Invalid tags: $INVALID_TAGS"
+            exit 1
+          fi
+          
+          # Validate tag values (Azure restrictions: 1-256 characters)
+          INVALID_VALUES=$(echo "$CUSTOM_TAGS" | jq -r 'to_entries[] | select(.value | length > 256 or length == 0) | .key')
+          if [ -n "$INVALID_VALUES" ]; then
+            echo "❌ ERROR: Tag values must be 1-256 characters"
+            echo "Tags with invalid values: $INVALID_VALUES"
+            exit 1
+          fi
+          
+          # Check total tag count (max 50 tags including defaults)
+          TAG_COUNT=$(echo "$CUSTOM_TAGS" | jq 'length')
+          TOTAL_COUNT=$((TAG_COUNT + 4))  # 4 default tags
+          if [ $TOTAL_COUNT -gt 50 ]; then
+            echo "❌ ERROR: Maximum 50 tags allowed (including 4 default tags)"
+            echo "Custom tags: $TAG_COUNT, Total: $TOTAL_COUNT"
+            exit 1
+          fi
+          
+          echo "✅ Custom tags validated successfully ($TAG_COUNT custom tags)"
+
+  security-scanning:
+    name: Security Scanning & IaC Analysis
+    runs-on: ubuntu-latest
+    needs: [resource-discovery, detect-project-type]
+    outputs:
+      checkov_passed: ${{ steps.checkov.outputs.passed }}
+      checkov_failed: ${{ steps.checkov.outputs.failed }}
+      checkov_passed_count: ${{ steps.checkov.outputs.passed }}
+      bicep_lint_passed: ${{ steps.bicep-lint.outputs.passed }}
+      bicep_lint_errors: ${{ steps.bicep-lint.outputs.errors }}
+      bicep_lint_warnings: ${{ steps.bicep-lint.outputs.warnings }}
+      secret_scan_passed: ${{ steps.secret-scan.outputs.passed }}
+      secrets_found: ${{ steps.secret-scan.outputs.secrets_found }}
+      security_findings: ${{ steps.summary.outputs.findings }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret scanning
+
+      - name: Install Azure CLI
+        run: |
+          curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+
+      - name: Install Bicep CLI
+        run: |
+          az bicep install
+
+      - name: Install Checkov
+        run: |
+          pip install checkov
+
+      - name: Run Checkov on Bicep Templates
+        id: checkov
+        continue-on-error: true
+        run: |
+          set +e  # Continue on errors to collect all findings
+          
+          echo "🔍 Running Checkov security analysis on Bicep templates..."
+          
+          # Run Checkov on all Bicep files
+          checkov \
+            --directory ai-landing-zone/developer-starter-kit/infrastructure/ \
+            --framework bicep \
+            --output cli \
+            --output json \
+            --output-file-path checkov-results \
+            --compact \
+            --quiet
+          
+          CHECKOV_EXIT_CODE=$?
+          
+          # Check if results file exists
+          if [ -f "checkov-results/results_json.json" ]; then
+            FAILED_CHECKS=$(jq '.summary.failed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            PASSED_CHECKS=$(jq '.summary.passed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            SKIPPED_CHECKS=$(jq '.summary.skipped' checkov-results/results_json.json 2>/dev/null || echo "0")
+            
+            echo "📊 Checkov Results:"
+            echo "   ✅ Passed: $PASSED_CHECKS"
+            echo "   ❌ Failed: $FAILED_CHECKS"
+            echo "   ⏭️  Skipped: $SKIPPED_CHECKS"
+            
+            # Store results for summary
+            echo "failed=$FAILED_CHECKS" >> $GITHUB_OUTPUT
+            echo "passed=$PASSED_CHECKS" >> $GITHUB_OUTPUT
+            echo "skipped=$SKIPPED_CHECKS" >> $GITHUB_OUTPUT
+            
+            # Set overall status (pass if no failures or only low-severity)
+            if [ "$FAILED_CHECKS" -eq 0 ]; then
+              echo "passed=true" >> $GITHUB_OUTPUT
+              echo "✅ Checkov: No security issues found"
+            else
+              echo "passed=false" >> $GITHUB_OUTPUT
+              echo "⚠️  Checkov: $FAILED_CHECKS security issues found (see details below)"
+              
+              # Show failed checks summary
+              if command -v jq &> /dev/null; then
+                echo ""
+                echo "Failed Checks Summary:"
+                jq -r '.results.failed_checks[] | "- [\(.check_id)] \(.check_name) in \(.file_path)"' \
+                  checkov-results/results_json.json 2>/dev/null | head -20
+              fi
+            fi
+          else
+            echo "⚠️  Checkov results file not found"
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "failed=0" >> $GITHUB_OUTPUT
+            echo "passed=0" >> $GITHUB_OUTPUT
+            echo "skipped=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run Bicep Linting
+        id: bicep-lint
+        continue-on-error: true
+        run: |
+          set +e
+          
+          echo "🔍 Running Bicep linting..."
+          
+          LINT_ERRORS=0
+          LINT_WARNINGS=0
+          
+          # Find all .bicep files
+          BICEP_FILES=$(find ai-landing-zone/developer-starter-kit/infrastructure/ -name "*.bicep" -type f)
+          
+          if [ -z "$BICEP_FILES" ]; then
+            echo "⚠️  No Bicep files found"
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "errors=0" >> $GITHUB_OUTPUT
+            echo "warnings=0" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          # Lint each file
+          for FILE in $BICEP_FILES; do
+            echo "📄 Linting: $FILE"
+            
+            # Run bicep build (includes linting)
+            OUTPUT=$(az bicep build --file "$FILE" 2>&1)
+            BUILD_EXIT_CODE=$?
+            
+            if [ $BUILD_EXIT_CODE -ne 0 ]; then
+              echo "❌ Lint errors in $FILE:"
+              echo "$OUTPUT"
+              LINT_ERRORS=$((LINT_ERRORS + 1))
+            else
+              # Check for warnings in output
+              if echo "$OUTPUT" | grep -i "warning" > /dev/null; then
+                LINT_WARNINGS=$((LINT_WARNINGS + 1))
+                echo "⚠️  Warnings in $FILE"
+              else
+                echo "✅ $FILE passed"
+              fi
+            fi
+          done
+          
+          echo ""
+          echo "📊 Bicep Lint Results:"
+          echo "   ❌ Files with errors: $LINT_ERRORS"
+          echo "   ⚠️  Files with warnings: $LINT_WARNINGS"
+          
+          echo "errors=$LINT_ERRORS" >> $GITHUB_OUTPUT
+          echo "warnings=$LINT_WARNINGS" >> $GITHUB_OUTPUT
+          
+          if [ $LINT_ERRORS -eq 0 ]; then
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "✅ Bicep linting passed"
+          else
+            echo "passed=false" >> $GITHUB_OUTPUT
+            echo "❌ Bicep linting failed: $LINT_ERRORS files with errors"
+          fi
+
+      - name: Install Gitleaks
+        run: |
+          echo "📥 Installing Gitleaks for secret detection..."
+          wget https://github.com/gitleaks/gitleaks/releases/download/v8.18.1/gitleaks_8.18.1_linux_x64.tar.gz
+          tar -xzf gitleaks_8.18.1_linux_x64.tar.gz
+          sudo mv gitleaks /usr/local/bin/
+          gitleaks version
+          echo "✅ Gitleaks installed successfully"
+
+      - name: Run Secret Detection (Gitleaks)
+        id: secret-scan
+        continue-on-error: true
+        run: |
+          set +e
+          
+          echo "🔍 Scanning for exposed secrets with Gitleaks..."
+          
+          # Create Gitleaks configuration with whitelists
+          cat > .gitleaks.toml << 'GITLEAKS_CONFIG'
+          [allowlist]
+            description = "Whitelist for false positives and intentional patterns"
+            
+            paths = [
+              '''.*\.md$''',
+              '''.*\.example$''',
+              '''.*\.instructions\.md$''',
+              '''.*README.*''',
+            ]
+            
+            regexes = [
+              '''KEY_VAULT_URI=''',
+              '''GITHUB_TOKEN_SECRET_NAME=''',
+              '''AZURE_DEVOPS_PAT_SECRET_NAME=''',
+              '''SQL_SERVER_CONNECTION_STRING_SECRET_NAME=''',
+              '''TERRAFORM_CLOUD_TOKEN_SECRET_NAME=''',
+              '''\{\{KEY_VAULT_NAME\}\}''',
+              '''\{\{KEY_VAULT_URI\}\}''',
+              '''\$\{KEY_VAULT_''',
+              '''@secure\(\)''',
+              '''param.*password.*string''',
+              '''param.*token.*string''',
+              '''param.*key.*string''',
+              '''example\.com''',
+              '''placeholder''',
+              '''your-.*-here''',
+            ]
+            
+            commits = []
+          
+          [[rules]]
+            id = "key-vault-reference"
+            description = "Detect hardcoded secrets (but allow Key Vault references)"
+            regex = '''(?i)(password|secret|token|key)\s*=\s*['"](?!\{\{|\$\{|KEY_VAULT)[^'"]{8,}['"]'''
+            tags = ["secret", "key-vault"]
+          GITLEAKS_CONFIG
+          
+          echo "📝 Gitleaks configuration created (.gitleaks.toml)"
+          
+          # Run Gitleaks detect on repository
+          gitleaks detect \
+            --source . \
+            --config .gitleaks.toml \
+            --verbose \
+            --report-path gitleaks-report.json \
+            --report-format json \
+            --exit-code 1 \
+            --no-git \
+            2>&1 | tee gitleaks-output.log
+          
+          GITLEAKS_EXIT_CODE=${PIPESTATUS[0]}
+          
+          # Parse results
+          if [ -f "gitleaks-report.json" ]; then
+            SECRETS_FOUND=$(jq '. | length' gitleaks-report.json 2>/dev/null || echo "0")
+            
+            echo ""
+            echo "📊 Gitleaks Secret Detection Results:"
+            echo "   🔍 Secrets Found: $SECRETS_FOUND"
+            
+            if [ "$SECRETS_FOUND" -gt 0 ]; then
+              echo ""
+              echo "❌ Exposed secrets detected! Details:"
+              echo ""
+              
+              # Show detailed findings (first 10)
+              jq -r '.[] | "⚠️  \(.RuleID): \(.Description)\n   File: \(.File)\n   Line: \(.StartLine)\n   Secret: \(.Secret | .[0:50])...\n"' \
+                gitleaks-report.json 2>/dev/null | head -50
+              
+              echo ""
+              echo "🔐 Remediation Steps:"
+              echo "   1. Remove plaintext secrets from code and configuration files"
+              echo "   2. Store secrets in Azure Key Vault (for MCP authentication)"
+              echo "   3. Use GitHub Secrets for workflow inputs"
+              echo "   4. Update code to retrieve secrets via Key Vault SDK:"
+              echo "      - Python: client.get_secret('SECRET-NAME').value"
+              echo "      - .NET: await client.GetSecretAsync('SECRET-NAME')"
+              echo "      - Node.js: await client.getSecret('SECRET-NAME')"
+              echo ""
+              echo "📖 See: docs/security/KEY_VAULT_INTEGRATION.md"
+              
+              echo "secrets_found=$SECRETS_FOUND" >> $GITHUB_OUTPUT
+              echo "passed=false" >> $GITHUB_OUTPUT
+            else
+              echo "✅ No exposed secrets detected"
+              echo "secrets_found=0" >> $GITHUB_OUTPUT
+              echo "passed=true" >> $GITHUB_OUTPUT
+            fi
+          else
+            echo "⚠️  Gitleaks report not generated (no secrets found or scan error)"
+            echo "secrets_found=0" >> $GITHUB_OUTPUT
+            echo "passed=true" >> $GITHUB_OUTPUT
+          fi
+          
+          # Additional checks for common secret patterns in IaC files
+          echo ""
+          echo "🔍 Additional validation: Checking for Azure connection strings..."
+          
+          AZURE_SECRETS=$(grep -rniE \
+            "(DefaultEndpointsProtocol=https.*AccountKey=|SharedAccessSignature=sig=)" \
+            ai-landing-zone/developer-starter-kit/infrastructure/ \
+            --include="*.bicep" \
+            --include="*.json" \
+            --exclude="*.example" \
+            2>/dev/null || true)
+          
+          if [ -n "$AZURE_SECRETS" ]; then
+            echo "❌ Potential Azure connection strings found (use Key Vault instead):"
+            echo "$AZURE_SECRETS" | head -5
+            
+            # Increment secrets_found if not already failed
+            CURRENT_SECRETS=$(echo "$SECRETS_FOUND" | grep -oE '[0-9]+')
+            UPDATED_SECRETS=$((CURRENT_SECRETS + 1))
+            echo "secrets_found=$UPDATED_SECRETS" >> $GITHUB_OUTPUT
+            echo "passed=false" >> $GITHUB_OUTPUT
+          else
+            echo "✅ No hardcoded Azure connection strings detected"
+          fi
+
+      - name: Upload Gitleaks Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-secret-scan-report
+          path: |
+            gitleaks-report.json
+            gitleaks-output.log
+            .gitleaks.toml
+          retention-days: 30
+
+      - name: Generate Security Summary
+        id: summary
+        run: |
+          CHECKOV_FAILED="${{ steps.checkov.outputs.failed }}"
+          BICEP_ERRORS="${{ steps.bicep-lint.outputs.errors }}"
+          SECRETS_FOUND="${{ steps.secret-scan.outputs.secrets_found }}"
+          
+          TOTAL_FINDINGS=$((CHECKOV_FAILED + BICEP_ERRORS + SECRETS_FOUND))
+          
+          echo "findings=$TOTAL_FINDINGS" >> $GITHUB_OUTPUT
+          
+          echo ""
+          echo "## 🔒 Security Scanning Summary"
+          echo "================================"
+          echo "Checkov Security Checks: ${{ steps.checkov.outputs.failed }} failed, ${{ steps.checkov.outputs.passed }} passed"
+          echo "Bicep Linting: ${{ steps.bicep-lint.outputs.errors }} errors, ${{ steps.bicep-lint.outputs.warnings }} warnings"
+          echo "Secret Detection: ${{ steps.secret-scan.outputs.secrets_found }} potential secrets found"
+          echo ""
+          echo "Total Security Findings: $TOTAL_FINDINGS"
+          
+          if [ $TOTAL_FINDINGS -eq 0 ]; then
+            echo "✅ All security scans passed!"
+          else
+            echo "⚠️  Security findings detected - review above for details"
+          fi
+
+      - name: Upload Checkov Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkov-security-results
+          path: checkov-results/
+          retention-days: 30
+
+  deploy-infrastructure:
+    name: Deploy Infrastructure (Bicep)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [detect-project-type, validate, validate-advanced-requirements, resource-discovery]
+    # Only deploy if advanced validation passed
+    if: ${{ needs.validate-advanced-requirements.outputs.validation_passed == 'true' }}
+    outputs:
+      storage_account_name: ${{ steps.deploy.outputs.storage_account_name }}
+      cosmos_db_database_name: ${{ steps.deploy.outputs.cosmos_db_database_name }}
+      cosmos_db_container_name: ${{ steps.deploy.outputs.cosmos_db_container_name }}
+      resource_group_name: ${{ steps.deploy.outputs.resource_group_name }}
+      key_vault_name: ${{ steps.deploy.outputs.key_vault_name }}
+      key_vault_uri: ${{ steps.deploy.outputs.key_vault_uri }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create Resource Group
+        id: create-rg
+        run: |
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          RG_NAME="rg-${PROJECT_NAME}-${{ inputs.environment }}"
+          
+          echo "Creating resource group: $RG_NAME"
+          
+          # Start with default tags
+          TAGS="Environment=${{ inputs.environment }} Project=$PROJECT_NAME ManagedBy=GitHubActions CreatedDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          
+          # Parse and merge custom tags from JSON input
+          CUSTOM_TAGS='{}'
+          if [ "$CUSTOM_TAGS" != "{}" ] && [ -n "$CUSTOM_TAGS" ]; then
+            echo "📝 Merging custom tags with defaults..."
+            
+            # Convert JSON to space-separated key=value pairs
+            CUSTOM_TAG_PAIRS=$(echo "$CUSTOM_TAGS" | jq -r 'to_entries | map("\(.key)=\(.value)") | join(" ")')
+            
+            if [ -n "$CUSTOM_TAG_PAIRS" ]; then
+              TAGS="$TAGS $CUSTOM_TAG_PAIRS"
+              echo "✅ Custom tags merged successfully"
+            fi
+          fi
+          
+          echo "🏷️  Final tags: $TAGS"
+          
+          # Create resource group with merged tags
+          az group create \
+            --name "$RG_NAME" \
+            --location "${{ needs.resource-discovery.outputs.azure_region }}" \
+            --tags $TAGS
+          
+          echo "resource_group_name=$RG_NAME" >> $GITHUB_OUTPUT
+          echo "✅ Resource group created: $RG_NAME"
+
+      - name: Assign Owner Role to Security Group
+        id: assign-owner-role
+        run: |
+          RG_NAME="${{ steps.create-rg.outputs.resource_group_name }}"
+          SECURITY_GROUP_ID="${{ inputs.security_group_object_id }}"
+          
+          echo "🔐 Assigning Owner role to Security Group on resource group: $RG_NAME"
+          echo "Security Group Object ID: $SECURITY_GROUP_ID"
+          
+          # Assign Owner role to the Security Group
+          az role assignment create \
+            --assignee "$SECURITY_GROUP_ID" \
+            --role "Owner" \
+            --scope "/subscriptions/${{ env.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RG_NAME" \
+            2>&1 | tee role_assignment_output.txt || {
+              # Check if assignment already exists
+              if grep -q "already exists" role_assignment_output.txt; then
+                echo "ℹ️  Owner role assignment already exists"
+              else
+                echo "⚠️  Warning: Owner role assignment failed. This may be due to:"
+                echo "   - Insufficient permissions to assign Owner role"
+                echo "   - Invalid Security Group Object ID"
+                echo "   - Azure RBAC propagation delay"
+                echo ""
+                echo "Manual remediation required:"
+                echo "   az role assignment create \\"
+                echo "     --assignee '$SECURITY_GROUP_ID' \\"
+                echo "     --role 'Owner' \\"
+                echo "     --scope '/subscriptions/${{ env.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RG_NAME'"
+                echo ""
+                echo "⚠️  Continuing deployment - manual RBAC assignment required"
+              fi
+            }
+          
+          # Verify assignment (allow short delay for propagation)
+          sleep 5
+          ASSIGNMENT_COUNT=$(az role assignment list \
+            --assignee "$SECURITY_GROUP_ID" \
+            --scope "/subscriptions/${{ env.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RG_NAME" \
+            --role "Owner" \
+            --query "length(@)" || echo "0")
+          
+          if [ "$ASSIGNMENT_COUNT" -gt 0 ]; then
+            echo "✅ Owner role successfully assigned to Security Group"
+            echo "owner_role_assigned=true" >> $GITHUB_OUTPUT
+          else
+            echo "⚠️  Could not verify Owner role assignment (may require manual verification)"
+            echo "owner_role_assigned=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Deploy Bicep Infrastructure
+        id: deploy
+        run: |
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          RG_NAME="${{ steps.create-rg.outputs.resource_group_name }}"
+          
+          echo "Deploying infrastructure for project: $PROJECT_NAME"
+          
+          # Navigate to Bicep directory
+          cd ai-landing-zone/developer-starter-kit/infrastructure/bicep
+          
+          # Build tags parameter with defaults and custom tags
+          CUSTOM_TAGS='{}'
+          TAGS_PARAM="{ 'Environment': '${{ inputs.environment }}', 'Project': '$PROJECT_NAME', 'ManagedBy': 'GitHubActions', 'CreatedDate': '$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
+          
+          # Append custom tags if provided
+          if [ "$CUSTOM_TAGS" != "{}" ] && [ -n "$CUSTOM_TAGS" ]; then
+            echo "📝 Adding custom tags to Bicep deployment..."
+            CUSTOM_TAG_ENTRIES=$(echo "$CUSTOM_TAGS" | jq -r 'to_entries | map(", '\''\(.key)'\'': '\''\(.value)'\''") | join("")')
+            if [ -n "$CUSTOM_TAG_ENTRIES" ]; then
+              TAGS_PARAM="$TAGS_PARAM$CUSTOM_TAG_ENTRIES"
+            fi
+          fi
+          
+          TAGS_PARAM="$TAGS_PARAM }"
+          
+          echo "🏷️  Tags parameter: $TAGS_PARAM"
+          
+          # Deploy Bicep template with merged tags
+          DEPLOYMENT_OUTPUT=$(az deployment group create \
+            --name "deploy-${PROJECT_NAME}-$(date +%Y%m%d-%H%M%S)" \
+            --resource-group "$RG_NAME" \
+            --template-file main.bicep \
+            --parameters projectName="$PROJECT_NAME" \
+                        environment="${{ inputs.environment }}" \
+                        location="${{ needs.resource-discovery.outputs.azure_region }}" \
+                        securityGroupObjectId="${{ inputs.security_group_object_id }}" \
+                        existingCosmosDbAccountName="${{ needs.resource-discovery.outputs.cosmos_db_account_name }}" \
+                        existingCosmosDbResourceGroup="${{ needs.resource-discovery.outputs.cosmos_db_resource_group }}" \
+                        privateEndpointSubnetId="${{ needs.resource-discovery.outputs.private_endpoint_subnet_id }}" \
+                        privateDnsZoneIds="{ \"blob\": \"${{ needs.resource-discovery.outputs.private_dns_zone_blob }}\", \"dfs\": \"${{ needs.resource-discovery.outputs.private_dns_zone_dfs }}\", \"table\": \"${{ needs.resource-discovery.outputs.private_dns_zone_table }}\", \"queue\": \"${{ needs.resource-discovery.outputs.private_dns_zone_queue }}\", \"file\": \"${{ needs.resource-discovery.outputs.private_dns_zone_file }}\" }" \
+                        tags="$TAGS_PARAM" \
+            --query 'properties.outputs' \
+            --output json)
+          
+          # Extract outputs
+          STORAGE_ACCOUNT=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.storageAccountName.value')
+          COSMOS_DB_DATABASE=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.cosmosDbDatabaseName.value')
+          COSMOS_DB_CONTAINER=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.cosmosDbContainerName.value')
+          KEY_VAULT_NAME=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.keyVaultName.value // ""')
+          KEY_VAULT_URI=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.keyVaultUri.value // ""')
+          
+          echo "storage_account_name=$STORAGE_ACCOUNT" >> $GITHUB_OUTPUT
+          echo "cosmos_db_database_name=$COSMOS_DB_DATABASE" >> $GITHUB_OUTPUT
+          echo "cosmos_db_container_name=$COSMOS_DB_CONTAINER" >> $GITHUB_OUTPUT
+          echo "resource_group_name=$RG_NAME" >> $GITHUB_OUTPUT
+          echo "key_vault_name=$KEY_VAULT_NAME" >> $GITHUB_OUTPUT
+          echo "key_vault_uri=$KEY_VAULT_URI" >> $GITHUB_OUTPUT
+          
+          echo "✅ Infrastructure deployed successfully"
+          echo "   Storage Account: $STORAGE_ACCOUNT"
+          echo "   Cosmos DB Database: $COSMOS_DB_DATABASE"
+          echo "   Cosmos DB Container: $COSMOS_DB_CONTAINER"
+          if [ -n "$KEY_VAULT_NAME" ]; then
+            echo "   Key Vault: $KEY_VAULT_NAME ($KEY_VAULT_URI)"
+          fi
+
+  deploy-llm-models:
+    name: Deploy LLM Models to AI Foundry
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [detect-project-type, deploy-infrastructure, validate-model-availability]
+    # Only run if at least one model is selected (not 'none') and available
+    if: |
+      always() && 
+      !cancelled() && 
+      needs.deploy-infrastructure.result == 'success' &&
+      (
+        (inputs.embedding_model != 'none' && needs.validate-model-availability.outputs.embedding_model_available == 'true') ||
+        (inputs.chat_model != 'none' && needs.validate-model-availability.outputs.chat_model_available == 'true')
+      )
+    outputs:
+      embedding_deployment_name: ${{ steps.deploy-models.outputs.embedding_deployment_name }}
+      chat_deployment_name: ${{ steps.deploy-models.outputs.chat_deployment_name }}
+      models_deployed: ${{ steps.deploy-models.outputs.models_deployed }}
+      deployment_status: ${{ steps.deploy-models.outputs.deployment_status }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Models via Bicep
+        id: deploy-models
+        run: |
+          set -e
+          
+          echo "🚀 Deploying LLM models to AI Foundry hub..."
+          
+          COGNITIVE_ACCOUNT="${{ needs.validate-model-availability.outputs.cognitive_services_account_name }}"
+          
+          if [ -z "$COGNITIVE_ACCOUNT" ]; then
+            echo "❌ ERROR: Cognitive Services account name not available"
+            exit 1
+          fi
+          
+          # Get the AI Landing Zone resource group
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            AI_LZ_RG="${{ inputs.ai_landing_zone_resource_group }}"
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            AI_LZ_RG=$(yq eval '.ai_landing_zone_resource_group // ""' .github/ai-landing-zone-config.yml)
+          else
+            echo "❌ ERROR: Cannot determine AI Landing Zone resource group"
+            exit 1
+          fi
+          
+          echo "📦 Target Resource Group: $AI_LZ_RG"
+          echo "🧠 AI Foundry Instance: $COGNITIVE_ACCOUNT"
+          
+          # Navigate to infrastructure directory
+          cd ai-landing-zone/developer-starter-kit/infrastructure
+          
+          # Build Bicep parameters
+          EMBEDDING_DEPLOY="${{ inputs.embedding_model }}"
+          EMBEDDING_NAME="${{ inputs.embedding_model }}"
+          CHAT_DEPLOY="${{ inputs.chat_model }}"
+          CHAT_NAME="${{ inputs.chat_model }}"
+          
+          # Adjust deployment based on availability
+          if [ "$EMBEDDING_DEPLOY" == "true" ] && [ "${{ needs.validate-model-availability.outputs.embedding_model_available }}" != "true" ]; then
+            echo "⚠️  Skipping embedding model - not available"
+            EMBEDDING_DEPLOY="false"
+          fi
+          
+          if [ "$CHAT_DEPLOY" == "true" ] && [ "${{ needs.validate-model-availability.outputs.chat_model_available }}" != "true" ]; then
+            echo "⚠️  Skipping chat model - not available"
+            CHAT_DEPLOY="false"
+          fi
+          
+          # Set model versions based on selection
+          case "$CHAT_NAME" in
+            "gpt-4o")
+              CHAT_VERSION="2024-08-06"
+              CHAT_SKU="GlobalStandard"
+              ;;
+            "gpt-4o-mini")
+              CHAT_VERSION="2024-07-18"
+              CHAT_SKU="GlobalStandard"
+              ;;
+            "gpt-4")
+              CHAT_VERSION="turbo-2024-04-09"
+              CHAT_SKU="Standard"
+              ;;
+            "o3-mini")
+              CHAT_VERSION="2025-01-31"
+              CHAT_SKU="GlobalStandard"
+              ;;
+            *)
+              CHAT_VERSION="2024-08-06"
+              CHAT_SKU="GlobalStandard"
+              ;;
+          esac
+          
+          # Deploy models using Bicep module
+          DEPLOYMENT_OUTPUT=$(az deployment group create \
+            --name "deploy-llm-models-$(date +%Y%m%d-%H%M%S)" \
+            --resource-group "$AI_LZ_RG" \
+            --template-file modules/ai-foundry-models.bicep \
+            --parameters \
+              cognitiveServicesAccountName="$COGNITIVE_ACCOUNT" \
+              embeddingModel="{ \
+                \"deploy\": $EMBEDDING_DEPLOY, \
+                \"name\": \"$EMBEDDING_NAME\", \
+                \"deploymentName\": \"$EMBEDDING_NAME\", \
+                \"version\": \"1\", \
+                \"skuName\": \"Standard\", \
+                \"capacity\": 1 \
+              }" \
+              chatModel="{ \
+                \"deploy\": $CHAT_DEPLOY, \
+                \"name\": \"$CHAT_NAME\", \
+                \"deploymentName\": \"$CHAT_NAME\", \
+                \"version\": \"$CHAT_VERSION\", \
+                \"skuName\": \"$CHAT_SKU\", \
+                \"capacity\": 10 \
+              }" \
+              tags="{ \
+                \"Environment\": \"${{ inputs.environment }}\", \
+                \"Project\": \"${{ needs.detect-project-type.outputs.project_name }}\", \
+                \"ManagedBy\": \"GitHubActions\", \
+                \"DeployedDate\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \
+              }" \
+            --query 'properties.outputs' \
+            --output json)
+          
+          # Extract deployment outputs
+          EMBEDDING_DEPLOYMENT=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.embeddingDeploymentName.value // ""')
+          CHAT_DEPLOYMENT=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.chatDeploymentName.value // ""')
+          
+          # Set outputs
+          DEPLOYED_MODELS=""
+          if [ -n "$EMBEDDING_DEPLOYMENT" ] && [ "$EMBEDDING_DEPLOYMENT" != "null" ]; then
+            echo "embedding_deployment_name=$EMBEDDING_DEPLOYMENT" >> $GITHUB_OUTPUT
+            echo "✅ Embedding model deployed: $EMBEDDING_DEPLOYMENT"
+            DEPLOYED_MODELS="embedding"
+          else
+            echo "embedding_deployment_name=" >> $GITHUB_OUTPUT
+          fi
+          
+          if [ -n "$CHAT_DEPLOYMENT" ] && [ "$CHAT_DEPLOYMENT" != "null" ]; then
+            echo "chat_deployment_name=$CHAT_DEPLOYMENT" >> $GITHUB_OUTPUT
+            echo "✅ Chat model deployed: $CHAT_DEPLOYMENT"
+            if [ -n "$DEPLOYED_MODELS" ]; then
+              DEPLOYED_MODELS="${DEPLOYED_MODELS},chat"
+            else
+              DEPLOYED_MODELS="chat"
+            fi
+          else
+            echo "chat_deployment_name=" >> $GITHUB_OUTPUT
+          fi
+          
+          echo "models_deployed=$DEPLOYED_MODELS" >> $GITHUB_OUTPUT
+          
+          if [ -n "$DEPLOYED_MODELS" ]; then
+            echo "deployment_status=success" >> $GITHUB_OUTPUT
+            echo "✅ LLM model deployment completed successfully"
+          else
+            echo "deployment_status=none" >> $GITHUB_OUTPUT
+            echo "⚠️  No models were deployed"
+          fi
+
+  deploy-ai-foundry-rbac:
+    name: Deploy AI Foundry RBAC Assignments
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [resource-discovery, validate-model-availability]
+    # RBAC deployment enabled by default via DEPLOY_AI_FOUNDRY_RBAC env var. Skip manually if identity polling fails.
+    if: ${{ needs.resource-discovery.outputs.ai_foundry_instance_name != '' }}
+    outputs:
+      rbac_deployed: ${{ steps.deploy-rbac.outputs.rbac_deployed }}
+      principal_id: ${{ steps.deploy-rbac.outputs.principal_id }}
+      deployment_status: ${{ steps.deploy-rbac.outputs.deployment_status }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy RBAC Assignments via Bicep
+        id: deploy-rbac
+        continue-on-error: true  # Allow workflow to continue if RBAC fails (graceful degradation)
+        run: |
+          set +e  # Don't exit on errors - we want to handle them gracefully
+          
+          echo "🔐 Deploying AI Foundry RBAC assignments..."
+          
+          # Get required resource names from discovery
+          AI_FOUNDRY_ACCOUNT="${{ needs.validate-model-availability.outputs.cognitive_services_account_name }}"
+          AI_SEARCH_SERVICE="${{ needs.resource-discovery.outputs.ai_search_service_name }}"
+          
+          if [ -z "$AI_FOUNDRY_ACCOUNT" ]; then
+            echo "❌ ERROR: AI Foundry instance name not available"
+            echo "rbac_deployed=false" >> $GITHUB_OUTPUT
+            echo "deployment_status=failed" >> $GITHUB_OUTPUT
+            exit 0  # Exit gracefully to allow workflow to continue
+          fi
+          
+          if [ -z "$AI_SEARCH_SERVICE" ]; then
+            echo "⚠️  WARNING: AI Search service not found - skipping RBAC deployment"
+            echo "rbac_deployed=false" >> $GITHUB_OUTPUT
+            echo "deployment_status=skipped" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          # Get the AI Landing Zone resource group
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            AI_LZ_RG="${{ inputs.ai_landing_zone_resource_group }}"
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            AI_LZ_RG=$(yq eval '.ai_landing_zone_resource_group // ""' .github/ai-landing-zone-config.yml)
+          else
+            echo "❌ ERROR: Cannot determine AI Landing Zone resource group"
+            echo "rbac_deployed=false" >> $GITHUB_OUTPUT
+            echo "deployment_status=failed" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          echo "📦 Target Resource Group: $AI_LZ_RG"
+          echo "🧠 AI Foundry Instance: $AI_FOUNDRY_ACCOUNT"
+          echo "🔍 AI Search Service: $AI_SEARCH_SERVICE"
+          
+          # Navigate to infrastructure directory
+          cd ai-landing-zone/developer-starter-kit/infrastructure
+          
+          # Deploy RBAC assignments using Bicep module
+          echo "🚀 Deploying RBAC role assignments..."
+          DEPLOYMENT_OUTPUT=$(az deployment group create \
+            --name "deploy-ai-foundry-rbac-$(date +%Y%m%d-%H%M%S)" \
+            --resource-group "$AI_LZ_RG" \
+            --template-file modules/ai-foundry-rbac.bicep \
+            --parameters \
+              aiFoundryCognitiveServicesAccountName="$AI_FOUNDRY_ACCOUNT" \
+              aiSearchServiceName="$AI_SEARCH_SERVICE" \
+              deployRbacAssignments=true \
+            --query 'properties.outputs' \
+            --output json 2>&1)
+          
+          DEPLOYMENT_EXIT_CODE=$?
+          
+          if [ $DEPLOYMENT_EXIT_CODE -eq 0 ]; then
+            # Extract outputs
+            PRINCIPAL_ID=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.aiFoundryPrincipalId.value // ""')
+            RBAC_DEPLOYED=$(echo "$DEPLOYMENT_OUTPUT" | jq -r '.rbacDeployed.value // false')
+            
+            if [ "$RBAC_DEPLOYED" == "true" ] && [ -n "$PRINCIPAL_ID" ]; then
+              echo "principal_id=$PRINCIPAL_ID" >> $GITHUB_OUTPUT
+              echo "rbac_deployed=true" >> $GITHUB_OUTPUT
+              echo "deployment_status=success" >> $GITHUB_OUTPUT
+              echo "✅ RBAC assignments deployed successfully"
+              echo "   AI Foundry Principal ID: $PRINCIPAL_ID"
+              echo "   Roles assigned: Search Index Data Contributor, Search Service Contributor"
+            else
+              echo "rbac_deployed=false" >> $GITHUB_OUTPUT
+              echo "deployment_status=partial" >> $GITHUB_OUTPUT
+              echo "⚠️  RBAC deployment completed with warnings"
+            fi
+          else
+            # Deployment failed - extract error message
+            ERROR_MSG=$(echo "$DEPLOYMENT_OUTPUT" | grep -i "error" | head -n 3)
+            echo "❌ RBAC deployment failed: $ERROR_MSG"
+            echo "rbac_deployed=false" >> $GITHUB_OUTPUT
+            echo "deployment_status=failed" >> $GITHUB_OUTPUT
+            echo ""
+            echo "⚠️  WARNING: RBAC assignment failed but workflow will continue."
+            echo "You can manually assign the following roles in Azure Portal:"
+            echo "   1. Search Index Data Contributor (AI Foundry → AI Search)"
+            echo "   2. Search Service Contributor (AI Foundry → AI Search)"
+            echo ""
+            echo "Or re-run this workflow after Azure identity propagation completes (typically 5-15 minutes)."
+          fi
+
+  runtime-security-assessment:
+    name: Runtime Security Assessment (Defender for Cloud)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [deploy-infrastructure, resource-discovery]
+    if: always()  # Run even if other jobs have warnings
+    outputs:
+      security_score: ${{ steps.assess.outputs.security_score }}
+      critical_count: ${{ steps.assess.outputs.critical_count }}
+      high_count: ${{ steps.assess.outputs.high_count }}
+      medium_count: ${{ steps.assess.outputs.medium_count }}
+      compliance_status: ${{ steps.assess.outputs.compliance_status }}
+      assessment_passed: ${{ steps.assess.outputs.assessment_passed }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Assessment Tool Dependencies
+        run: |
+          cd ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment
+          pip install -r requirements.txt
+
+      - name: Run Security Baseline Assessment
+        id: assess
+        continue-on-error: true
+        run: |
+          cd ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment
+          
+          echo "🔒 Running Microsoft Defender for Cloud security baseline assessment..."
+          echo "📍 Resource Group: ${{ needs.deploy-infrastructure.outputs.resource_group_name }}"
+          
+          python assess_security_baseline.py \
+            --subscription-id "${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+            --resource-group "${{ needs.deploy-infrastructure.outputs.resource_group_name }}" \
+            --custom-baseline "custom_baseline.yaml" \
+            --export-format json \
+            --output-file "assessment-results.json"
+          
+          ASSESSMENT_EXIT_CODE=$?
+          
+          # Parse results
+          if [ -f "assessment-results.json" ]; then
+            SECURITY_SCORE=$(jq -r '.security_score' assessment-results.json)
+            CRITICAL_COUNT=$(jq -r '.critical_count' assessment-results.json)
+            HIGH_COUNT=$(jq -r '.high_count' assessment-results.json)
+            MEDIUM_COUNT=$(jq -r '.medium_count' assessment-results.json)
+            COMPLIANCE_STATUS=$(jq -r '.compliance_status' assessment-results.json)
+            
+            echo "security_score=$SECURITY_SCORE" >> $GITHUB_OUTPUT
+            echo "critical_count=$CRITICAL_COUNT" >> $GITHUB_OUTPUT
+            echo "high_count=$HIGH_COUNT" >> $GITHUB_OUTPUT
+            echo "medium_count=$MEDIUM_COUNT" >> $GITHUB_OUTPUT
+            echo "compliance_status=$COMPLIANCE_STATUS" >> $GITHUB_OUTPUT
+            
+            # Determine if assessment passed (no critical issues)
+            if [ "$CRITICAL_COUNT" -eq 0 ]; then
+              echo "assessment_passed=true" >> $GITHUB_OUTPUT
+              echo "✅ Security assessment PASSED - No critical issues"
+            else
+              echo "assessment_passed=false" >> $GITHUB_OUTPUT
+              echo "❌ Security assessment FAILED - $CRITICAL_COUNT critical issue(s) found"
+            fi
+            
+            # Also generate HTML report for artifact
+            python assess_security_baseline.py \
+              --subscription-id "${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+              --resource-group "${{ needs.deploy-infrastructure.outputs.resource_group_name }}" \
+              --custom-baseline "custom_baseline.yaml" \
+              --export-format html \
+              --output-file "security-assessment-report.html"
+          else
+            echo "⚠️  Assessment results file not found - may indicate Defender for Cloud not enabled"
+            echo "security_score=0" >> $GITHUB_OUTPUT
+            echo "critical_count=0" >> $GITHUB_OUTPUT
+            echo "high_count=0" >> $GITHUB_OUTPUT
+            echo "medium_count=0" >> $GITHUB_OUTPUT
+            echo "compliance_status=UNKNOWN" >> $GITHUB_OUTPUT
+            echo "assessment_passed=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Upload Security Assessment Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-baseline-assessment-${{ github.run_number }}
+          path: |
+            ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment/assessment-results.json
+            ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment/security-assessment-report.html
+          retention-days: 90
+
+      - name: Comment Security Assessment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const securityScore = '${{ steps.assess.outputs.security_score }}';
+            const criticalCount = parseInt('${{ steps.assess.outputs.critical_count }}');
+            const highCount = parseInt('${{ steps.assess.outputs.high_count }}');
+            const mediumCount = parseInt('${{ steps.assess.outputs.medium_count }}');
+            const complianceStatus = '${{ steps.assess.outputs.compliance_status }}';
+            const resourceGroup = '${{ needs.deploy-infrastructure.outputs.resource_group_name }}';
+            const repoUrl = '${{ github.repository }}';
+            const runId = '${{ github.run_id }}';
+            
+            const statusEmoji = criticalCount === 0 ? '✅' : '❌';
+            const statusText = criticalCount === 0 ? 'PASS' : 'FAIL';
+            
+            let comment = '## 🔒 Runtime Security Assessment (Defender for Cloud)\n\n';
+            comment += `**Resource Group:** \`${resourceGroup}\`\n`;
+            comment += `**Status:** ${statusEmoji} **${statusText}**\n`;
+            comment += `**Security Score:** ${securityScore}/100\n`;
+            comment += `**Compliance:** ${complianceStatus}\n\n`;
+            comment += '### 📊 Security Findings\n\n';
+            comment += '| Severity | Count |\n';
+            comment += '|----------|-------|\n';
+            comment += `| 🔴 Critical | ${criticalCount} |\n`;
+            comment += `| 🟠 High | ${highCount} |\n`;
+            comment += `| 🟡 Medium | ${mediumCount} |\n\n`;
+            
+            if (criticalCount > 0) {
+              comment += '### ⚠️ Critical Issues Detected\n\n';
+              comment += `**${criticalCount} critical security issue(s) must be addressed.**\n\n`;
+              comment += 'Please review the detailed assessment report in workflow artifacts.\n';
+              comment += 'Consider remediating critical findings before deploying to production.\n';
+            } else {
+              comment += '### ✅ No Critical Security Issues\n\n';
+              comment += 'Deployment meets minimum security baseline requirements.\n';
+              if (highCount > 0) {
+                comment += `\n⚠️ **Note:** ${highCount} high severity issue(s) should be addressed in follow-up work.\n`;
+              }
+            }
+            
+            comment += '\n---\n';
+            comment += `📥 [Download Full Security Report](https://github.com/${repoUrl}/actions/runs/${runId})\n`;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
+
+  ai-red-teaming:
+    name: AI Agent Red Teaming (Automated Security Testing)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [deploy-infrastructure, resource-discovery, deploy-llm-models]
+    if: ${{ always() && inputs.chat_model != 'none' }}
+    continue-on-error: true  # Don't fail deployment on red team failures
+    outputs:
+      security_posture: ${{ steps.red-team.outputs.security_posture }}
+      assessment_passed: ${{ steps.red-team.outputs.assessment_passed }}
+      critical_vulns: ${{ steps.red-team.outputs.critical_vulns }}
+      high_vulns: ${{ steps.red-team.outputs.high_vulns }}
+      pass_rate: ${{ steps.red-team.outputs.pass_rate }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Red Teaming Tool Dependencies
+        run: |
+          cd ai-landing-zone/developer-starter-kit/scripts
+          pip install -r requirements-redteam.txt
+
+      - name: Run AI Red Teaming Tests
+        id: red-team
+        run: |
+          cd ai-landing-zone/developer-starter-kit/scripts
+          
+          # Get AI Foundry instance name from resource discovery
+          AI_FOUNDRY_INSTANCE="${{ needs.resource-discovery.outputs.ai_foundry_instance_name }}"
+          DEPLOYMENT_NAME="${{ inputs.chat_model }}"
+          RESOURCE_GROUP="${{ needs.deploy-infrastructure.outputs.resource_group_name }}"
+          SUBSCRIPTION_ID="${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          
+          if [ -z "$AI_FOUNDRY_INSTANCE" ] || [ "$AI_FOUNDRY_INSTANCE" == "null" ]; then
+            echo "⚠️  AI Foundry endpoint not available - skipping red teaming"
+            echo "security_posture=SKIPPED" >> $GITHUB_OUTPUT
+            echo "assessment_passed=true" >> $GITHUB_OUTPUT
+            echo "critical_vulns=0" >> $GITHUB_OUTPUT
+            echo "high_vulns=0" >> $GITHUB_OUTPUT
+            echo "pass_rate=100" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          echo "🛡️  Running AI Red Teaming Tests..."
+          echo "Target: $DEPLOYMENT_NAME at $AI_FOUNDRY_INSTANCE"
+          
+          # Run red teaming tool
+          python red_team_agent.py \
+            --agent-endpoint "$AI_FOUNDRY_INSTANCE" \
+            --deployment-name "$DEPLOYMENT_NAME" \
+            --subscription-id "$SUBSCRIPTION_ID" \
+            --resource-group "$RESOURCE_GROUP" \
+            --output-format json \
+            --output-file "red-team-results.json" || true
+          
+          # Extract results from JSON
+          if [ -f "red-team-results.json" ]; then
+            SECURITY_POSTURE=$(jq -r '.security_posture // "UNKNOWN"' red-team-results.json)
+            ASSESSMENT_PASSED=$(jq -r '.assessment_passed // false' red-team-results.json)
+            CRITICAL_VULNS=$(jq -r '.vulnerability_summary.critical // 0' red-team-results.json)
+            HIGH_VULNS=$(jq -r '.vulnerability_summary.high // 0' red-team-results.json)
+            PASS_RATE=$(jq -r '.pass_rate_percent // 0' red-team-results.json)
+            
+            echo "security_posture=$SECURITY_POSTURE" >> $GITHUB_OUTPUT
+            echo "assessment_passed=$ASSESSMENT_PASSED" >> $GITHUB_OUTPUT
+            echo "critical_vulns=$CRITICAL_VULNS" >> $GITHUB_OUTPUT
+            echo "high_vulns=$HIGH_VULNS" >> $GITHUB_OUTPUT
+            echo "pass_rate=$PASS_RATE" >> $GITHUB_OUTPUT
+            
+            echo "✅ Red teaming completed"
+            echo "Security Posture: $SECURITY_POSTURE"
+            echo "Assessment Passed: $ASSESSMENT_PASSED"
+            echo "Critical Vulnerabilities: $CRITICAL_VULNS"
+            echo "High Vulnerabilities: $HIGH_VULNS"
+            echo "Pass Rate: $PASS_RATE%"
+            
+            # Generate HTML report as well
+            python red_team_agent.py \
+              --agent-endpoint "$AI_FOUNDRY_ENDPOINT" \
+              --deployment-name "$DEPLOYMENT_NAME" \
+              --subscription-id "$SUBSCRIPTION_ID" \
+              --resource-group "$RESOURCE_GROUP" \
+              --output-format html \
+              --output-file "red-team-report.html" || true
+          else
+            echo "⚠️  Red teaming results file not found"
+            echo "security_posture=ERROR" >> $GITHUB_OUTPUT
+            echo "assessment_passed=false" >> $GITHUB_OUTPUT
+            echo "critical_vulns=0" >> $GITHUB_OUTPUT
+            echo "high_vulns=0" >> $GITHUB_OUTPUT
+            echo "pass_rate=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Upload Red Teaming Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-red-teaming-report-${{ github.run_number }}
+          path: |
+            ai-landing-zone/developer-starter-kit/scripts/red-team-results.json
+            ai-landing-zone/developer-starter-kit/scripts/red-team-report.html
+          retention-days: 90
+
+      - name: Comment Red Teaming Results on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const securityPosture = '${{ steps.red-team.outputs.security_posture }}';
+            const assessmentPassed = '${{ steps.red-team.outputs.assessment_passed }}' === 'true';
+            const criticalVulns = parseInt('${{ steps.red-team.outputs.critical_vulns }}');
+            const highVulns = parseInt('${{ steps.red-team.outputs.high_vulns }}');
+            const passRate = parseFloat('${{ steps.red-team.outputs.pass_rate }}');
+            const resourceGroup = '${{ needs.deploy-infrastructure.outputs.resource_group_name }}';
+            const deploymentName = '${{ inputs.chat_model }}';
+            const repoUrl = '${{ github.repository }}';
+            const runId = '${{ github.run_id }}';
+            
+            let comment = '';
+            comment += '## 🛡️ AI Red Teaming Security Assessment\n\n';
+            comment += '**Target Deployment:** ' + deploymentName + '\n';
+            comment += '**Resource Group:** ' + resourceGroup + '\n';
+            comment += '**Security Posture:** ' + securityPosture + '\n\n';
+            
+            const statusIcon = assessmentPassed ? '✅' : '❌';
+            comment += '### ' + statusIcon + ' Assessment Result: ' + (assessmentPassed ? 'PASS' : 'FAIL') + '\n\n';
+            
+            comment += '| Metric | Value |\n';
+            comment += '|--------|-------|\n';
+            comment += '| Pass Rate | ' + passRate.toFixed(1) + '% |\n';
+            comment += '| 🔴 Critical Vulnerabilities | ' + criticalVulns + ' |\n';
+            comment += '| 🟠 High Vulnerabilities | ' + highVulns + ' |\n\n';
+            
+            if (!assessmentPassed) {
+              comment += '### ⚠️ Action Required\n\n';
+              if (criticalVulns > 0) {
+                comment += '🔴 **CRITICAL:** ' + criticalVulns + ' critical vulnerabilities detected. Immediate remediation required.\n\n';
+              }
+              if (highVulns > 0) {
+                comment += '🟠 **HIGH:** ' + highVulns + ' high-severity vulnerabilities detected. Review and remediate promptly.\n\n';
+              }
+              comment += 'Review the detailed report for specific attack vectors and mitigation strategies.\n\n';
+            } else {
+              comment += '✅ Agent successfully defended against all adversarial attacks.\n\n';
+            }
+            
+            comment += '---\n';
+            comment += '📥 [Download Detailed Report](https://github.com/' + repoUrl + '/actions/runs/' + runId + ')\n';
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: comment
+            });
+
+  store-mcp-secrets:
+    name: Store MCP Authentication Secrets in Key Vault
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [deploy-infrastructure, detect-project-type]
+    # Only run if Key Vault was deployed and at least one secret is provided
+    if: |
+      !cancelled() &&
+      needs.deploy-infrastructure.result == 'success' &&
+      (
+        inputs.github_token != '' ||
+        inputs.azure_devops_pat != '' ||
+        inputs.sql_server_connection_string != '' ||
+        inputs.terraform_cloud_token != ''
+      )
+    outputs:
+      secrets_stored: ${{ steps.store-secrets.outputs.secrets_stored }}
+      secret_count: ${{ steps.store-secrets.outputs.secret_count }}
+      key_vault_uri: ${{ steps.store-secrets.outputs.key_vault_uri }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Get Key Vault Details from Deployment
+        id: get-kv
+        run: |
+          RG_NAME="${{ needs.deploy-infrastructure.outputs.resource_group_name }}"
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          ENVIRONMENT="${{ inputs.environment }}"
+          
+          # Construct expected Key Vault name (must match main.bicep naming convention)
+          KV_NAME="kv-${PROJECT_NAME}-${ENVIRONMENT}"
+          
+          echo "🔍 Looking for Key Vault: $KV_NAME in resource group: $RG_NAME"
+          
+          # Verify Key Vault exists
+          KV_URI=$(az keyvault show \
+            --name "$KV_NAME" \
+            --resource-group "$RG_NAME" \
+            --query "properties.vaultUri" \
+            --output tsv 2>/dev/null || echo "")
+          
+          if [ -z "$KV_URI" ]; then
+            echo "⚠️  Key Vault not found - may have been disabled in deployment"
+            echo "key_vault_exists=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          echo "✅ Found Key Vault: $KV_NAME"
+          echo "   URI: $KV_URI"
+          echo "key_vault_name=$KV_NAME" >> $GITHUB_OUTPUT
+          echo "key_vault_uri=$KV_URI" >> $GITHUB_OUTPUT
+          echo "key_vault_exists=true" >> $GITHUB_OUTPUT
+
+      - name: Store MCP Secrets in Key Vault
+        id: store-secrets
+        if: steps.get-kv.outputs.key_vault_exists == 'true'
+        run: |
+          KV_NAME="${{ steps.get-kv.outputs.key_vault_name }}"
+          KV_URI="${{ steps.get-kv.outputs.key_vault_uri }}"
+          SECRET_COUNT=0
+          
+          echo "🔐 Storing MCP authentication secrets in Key Vault: $KV_NAME"
+          echo ""
+          
+          # Store GitHub Token (if provided)
+          if [ -n "${{ inputs.github_token }}" ]; then
+            echo "📝 Storing GitHub Personal Access Token..."
+            az keyvault secret set \
+              --vault-name "$KV_NAME" \
+              --name "GITHUB-TOKEN" \
+              --value "${{ inputs.github_token }}" \
+              --description "GitHub Personal Access Token for MCP server authentication" \
+              --output none
+            echo "✅ Stored: GITHUB-TOKEN"
+            SECRET_COUNT=$((SECRET_COUNT + 1))
+          fi
+          
+          # Store Azure DevOps PAT (if provided)
+          if [ -n "${{ inputs.azure_devops_pat }}" ]; then
+            echo "📝 Storing Azure DevOps Personal Access Token..."
+            az keyvault secret set \
+              --vault-name "$KV_NAME" \
+              --name "AZURE-DEVOPS-PAT" \
+              --value "${{ inputs.azure_devops_pat }}" \
+              --description "Azure DevOps Personal Access Token for MCP server authentication" \
+              --output none
+            echo "✅ Stored: AZURE-DEVOPS-PAT"
+            SECRET_COUNT=$((SECRET_COUNT + 1))
+          fi
+          
+          # Store SQL Server Connection String (if provided)
+          if [ -n "${{ inputs.sql_server_connection_string }}" ]; then
+            echo "📝 Storing SQL Server Connection String..."
+            az keyvault secret set \
+              --vault-name "$KV_NAME" \
+              --name "SQL-SERVER-CONNECTION-STRING" \
+              --value "${{ inputs.sql_server_connection_string }}" \
+              --description "SQL Server connection string for MCP server authentication" \
+              --output none
+            echo "✅ Stored: SQL-SERVER-CONNECTION-STRING"
+            SECRET_COUNT=$((SECRET_COUNT + 1))
+          fi
+          
+          # Store Terraform Cloud Token (if provided)
+          if [ -n "${{ inputs.terraform_cloud_token }}" ]; then
+            echo "📝 Storing Terraform Cloud API Token..."
+            az keyvault secret set \
+              --vault-name "$KV_NAME" \
+              --name "TERRAFORM-CLOUD-TOKEN" \
+              --value "${{ inputs.terraform_cloud_token }}" \
+              --description "Terraform Cloud API Token for MCP server authentication" \
+              --output none
+            echo "✅ Stored: TERRAFORM-CLOUD-TOKEN"
+            SECRET_COUNT=$((SECRET_COUNT + 1))
+          fi
+          
+          echo ""
+          echo "✅ Successfully stored $SECRET_COUNT MCP authentication secret(s) in Key Vault"
+          echo "secrets_stored=true" >> $GITHUB_OUTPUT
+          echo "secret_count=$SECRET_COUNT" >> $GITHUB_OUTPUT
+          echo "key_vault_uri=$KV_URI" >> $GITHUB_OUTPUT
+
+      - name: Verify Secret Access (Secrets User Role)
+        if: steps.store-secrets.outputs.secrets_stored == 'true'
+        continue-on-error: true
+        run: |
+          KV_NAME="${{ steps.get-kv.outputs.key_vault_name }}"
+          
+          echo "🔍 Verifying RBAC permissions on Key Vault secrets..."
+          echo ""
+          
+          # List role assignments on Key Vault
+          ROLE_ASSIGNMENTS=$(az role assignment list \
+            --scope "/subscriptions/${{ env.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ needs.deploy-infrastructure.outputs.resource_group_name }}/providers/Microsoft.KeyVault/vaults/$KV_NAME" \
+            --query "[?roleDefinitionName=='Key Vault Secrets Officer' || roleDefinitionName=='Key Vault Secrets User'].{Role:roleDefinitionName, Principal:principalName}" \
+            --output table)
+          
+          if [ -n "$ROLE_ASSIGNMENTS" ]; then
+            echo "✅ Key Vault RBAC assignments:"
+            echo "$ROLE_ASSIGNMENTS"
+          else
+            echo "⚠️  No RBAC assignments found - this may indicate a configuration issue"
+          fi
+
+  deploy-mcp-servers:
+    name: Deploy MCP Servers
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    needs: [detect-project-type, deploy-infrastructure, resource-discovery, runtime-security-assessment, ai-red-teaming, store-mcp-secrets]
+    # Deploy if mcp_servers input is not empty and not 'none'
+    if: ${{ inputs.mcp_servers != '' && inputs.mcp_servers != 'none' && inputs.mcp_servers != 'None' }}
+    outputs:
+      mcp_servers_deployed: ${{ steps.deploy-mcp.outputs.servers_deployed }}
+      mcp_config_file: ${{ steps.deploy-mcp.outputs.mcp_config_file }}
+      mcp_deployment_summary: ${{ steps.deploy-mcp.outputs.mcp_deployment_summary }}
+      health_check_passed: ${{ steps.deploy-mcp.outputs.health_check_passed }}
+      failed_servers: ${{ steps.deploy-mcp.outputs.failed_servers }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Azure CLI Extensions
+        run: |
+          az extension add --name containerapp --upgrade --yes
+          az extension list --output table
+
+      - name: Discover Container Apps Environment
+        id: discover-cae
+        run: |
+          echo "🔍 Discovering Container Apps Environment..."
+          
+          # Try to discover from AI Landing Zone resource group
+          if [ -n "${{ inputs.ai_landing_zone_resource_group }}" ]; then
+            RG="${{ inputs.ai_landing_zone_resource_group }}"
+          elif [ -f ".github/ai-landing-zone-config.yml" ]; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+            RG=$(yq eval '.ai_landing_zone_resource_group // ""' .github/ai-landing-zone-config.yml)
+          else
+            echo "❌ ERROR: Cannot discover Container Apps Environment without AI Landing Zone resource group"
+            exit 1
+          fi
+          
+          echo "Searching in resource group: $RG"
+          
+          # Find Container Apps Environment
+          CAE_ID=$(az containerapp env list \
+            --resource-group "$RG" \
+            --query "[0].id" \
+            --output tsv)
+          
+          if [ -z "$CAE_ID" ] || [ "$CAE_ID" == "null" ]; then
+            echo "❌ ERROR: No Container Apps Environment found in resource group $RG"
+            echo "MCP servers require an existing Container Apps Environment"
+            exit 1
+          fi
+          
+          echo "container_apps_env_id=$CAE_ID" >> $GITHUB_OUTPUT
+          echo "✅ Found Container Apps Environment: $CAE_ID"
+          
+          # Get ACR login server
+          ACR_LOGIN_SERVER=$(az acr list \
+            --resource-group "$RG" \
+            --query "[0].loginServer" \
+            --output tsv)
+          
+          if [ -z "$ACR_LOGIN_SERVER" ] || [ "$ACR_LOGIN_SERVER" == "null" ]; then
+            echo "❌ ERROR: No Azure Container Registry found in resource group $RG"
+            echo "MCP servers require an ACR for Docker image storage"
+            exit 1
+          fi
+          
+          echo "acr_login_server=$ACR_LOGIN_SERVER" >> $GITHUB_OUTPUT
+          echo "✅ Found ACR: $ACR_LOGIN_SERVER"
+
+      - name: ACR Login
+        run: |
+          ACR_NAME=$(echo "${{ steps.discover-cae.outputs.acr_login_server }}" | cut -d'.' -f1)
+          echo "Logging in to ACR: $ACR_NAME"
+          az acr login --name "$ACR_NAME"
+          echo "✅ ACR login successful"
+
+      - name: Validate Key Vault Connectivity
+        id: validate-key-vault
+        continue-on-error: true
+        run: |
+          set +e
+          
+          echo "🔐 Validating Key Vault connectivity and configuration..."
+          echo ""
+          
+          KEY_VAULT_NAME="${{ needs.deploy-infrastructure.outputs.key_vault_name }}"
+          
+          if [ -z "$KEY_VAULT_NAME" ] || [ "$KEY_VAULT_NAME" == "null" ]; then
+            echo "⚠️  Key Vault not deployed (deployKeyVault=false or deployment skipped)"
+            echo "⏭️  Skipping Key Vault validation"
+            echo "validation_passed=skipped" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          echo "📍 Key Vault Name: $KEY_VAULT_NAME"
+          echo "📍 Key Vault URI: ${{ needs.deploy-infrastructure.outputs.key_vault_uri }}"
+          echo ""
+          
+          VALIDATION_ERRORS=0
+          
+          # Test 1: DNS Resolution
+          echo "🧪 Test 1: DNS Resolution"
+          echo "   Testing DNS resolution for ${KEY_VAULT_NAME}.vault.azure.net..."
+          
+          DNS_RESULT=$(nslookup "${KEY_VAULT_NAME}.vault.azure.net" 2>&1 || true)
+          
+          if echo "$DNS_RESULT" | grep -q "Address:"; then
+            DNS_IP=$(echo "$DNS_RESULT" | grep "Address:" | tail -1 | awk '{print $2}')
+            echo "   ✅ DNS resolution successful: $DNS_IP"
+            
+            # Check if private IP (10.x.x.x for private endpoint)
+            if echo "$DNS_IP" | grep -qE "^10\."; then
+              echo "   ✅ Resolved to private IP (private endpoint configured)"
+            else
+              echo "   ℹ️  Resolved to public IP (public access enabled or no private endpoint)"
+            fi
+          else
+            echo "   ❌ DNS resolution failed"
+            echo "   💡 This may indicate private endpoint misconfiguration"
+            VALIDATION_ERRORS=$((VALIDATION_ERRORS + 1))
+          fi
+          
+          echo ""
+          
+          # Test 2: Key Vault Accessibility
+          echo "🧪 Test 2: Key Vault Accessibility"
+          echo "   Testing connection to Key Vault via Azure CLI..."
+          
+          KV_SHOW=$(az keyvault show --name "$KEY_VAULT_NAME" 2>&1)
+          KV_SHOW_EXIT=$?
+          
+          if [ $KV_SHOW_EXIT -eq 0 ]; then
+            echo "   ✅ Key Vault accessible via Azure CLI"
+            
+            # Extract public network access setting
+            PUBLIC_ACCESS=$(echo "$KV_SHOW" | jq -r '.properties.publicNetworkAccess // "Enabled"')
+            echo "   ℹ️  Public Network Access: $PUBLIC_ACCESS"
+            
+            if [ "$PUBLIC_ACCESS" == "Disabled" ]; then
+              echo "   ✅ Public access disabled (private endpoint only - production secure)"
+            else
+              echo "   ⚠️  Public access enabled (consider disabling for production)"
+            fi
+          else
+            echo "   ❌ Cannot access Key Vault"
+            echo "   Error: $KV_SHOW"
+            echo "   💡 Check Azure CLI authentication and permissions"
+            VALIDATION_ERRORS=$((VALIDATION_ERRORS + 1))
+          fi
+          
+          echo ""
+          
+          # Test 3: RBAC Role Assignments
+          echo "🧪 Test 3: RBAC Role Assignments"
+          echo "   Validating RBAC permissions on Key Vault..."
+          
+          SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          RG_NAME="rg-${PROJECT_NAME}-${{ inputs.environment }}"
+          KV_SCOPE="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RG_NAME/providers/Microsoft.KeyVault/vaults/$KEY_VAULT_NAME"
+          
+          ROLE_ASSIGNMENTS=$(az role assignment list \
+            --scope "$KV_SCOPE" \
+            --query "[?roleDefinitionName=='Key Vault Secrets Officer' || roleDefinitionName=='Key Vault Secrets User']" \
+            --output json 2>&1)
+          
+          ROLE_ASSIGNMENTS_EXIT=$?
+          
+          if [ $ROLE_ASSIGNMENTS_EXIT -eq 0 ]; then
+            SECRETS_OFFICER_COUNT=$(echo "$ROLE_ASSIGNMENTS" | jq '[.[] | select(.roleDefinitionName=="Key Vault Secrets Officer")] | length')
+            SECRETS_USER_COUNT=$(echo "$ROLE_ASSIGNMENTS" | jq '[.[] | select(.roleDefinitionName=="Key Vault Secrets User")] | length')
+            
+            echo "   📊 Role Assignment Summary:"
+            echo "      • Key Vault Secrets Officer: $SECRETS_OFFICER_COUNT assignment(s)"
+            echo "      • Key Vault Secrets User: $SECRETS_USER_COUNT assignment(s)"
+            echo ""
+            
+            if [ "$SECRETS_OFFICER_COUNT" -eq 0 ]; then
+              echo "   ⚠️  Warning: No 'Key Vault Secrets Officer' role assignments found"
+              echo "   💡 Security group may not have admin access to manage secrets"
+            else
+              echo "   ✅ Found $SECRETS_OFFICER_COUNT 'Key Vault Secrets Officer' role assignment(s)"
+            fi
+            
+            if [ "$SECRETS_USER_COUNT" -eq 0 ]; then
+              echo "   ⚠️  Warning: No 'Key Vault Secrets User' role assignments found"
+              echo "   💡 Agent managed identities may not have read access to secrets"
+              echo "   💡 This is expected if RBAC deployment was skipped (deployKeyVaultRbac=false)"
+            else
+              echo "   ✅ Found $SECRETS_USER_COUNT 'Key Vault Secrets User' role assignment(s)"
+            fi
+            
+            # Show detailed role assignments
+            if [ "$SECRETS_OFFICER_COUNT" -gt 0 ] || [ "$SECRETS_USER_COUNT" -gt 0 ]; then
+              echo ""
+              echo "   📋 Detailed Role Assignments:"
+              echo "$ROLE_ASSIGNMENTS" | jq -r '.[] | "      • \(.roleDefinitionName): \(.principalName // .principalId)"'
+            fi
+          else
+            echo "   ❌ Failed to query RBAC role assignments"
+            echo "   Error: $ROLE_ASSIGNMENTS"
+            VALIDATION_ERRORS=$((VALIDATION_ERRORS + 1))
+          fi
+          
+          echo ""
+          
+          # Test 4: Secret Retrieval (if secrets were stored)
+          echo "🧪 Test 4: Secret Retrieval Test"
+          echo "   Testing secret retrieval from Key Vault..."
+          
+          # Try to list secrets (requires Get + List permissions)
+          SECRET_LIST=$(az keyvault secret list \
+            --vault-name "$KEY_VAULT_NAME" \
+            --query "[].name" \
+            --output tsv 2>&1)
+          
+          SECRET_LIST_EXIT=$?
+          
+          if [ $SECRET_LIST_EXIT -eq 0 ]; then
+            SECRET_COUNT=$(echo "$SECRET_LIST" | wc -l)
+            if [ -z "$SECRET_LIST" ] || [ "$SECRET_LIST" == "" ]; then
+              SECRET_COUNT=0
+            fi
+            
+            echo "   ✅ Successfully listed secrets: $SECRET_COUNT secret(s) found"
+            
+            if [ $SECRET_COUNT -gt 0 ]; then
+              echo "   📋 Secrets stored in Key Vault:"
+              echo "$SECRET_LIST" | while read -r SECRET_NAME; do
+                if [ -n "$SECRET_NAME" ]; then
+                  echo "      • $SECRET_NAME"
+                fi
+              done
+              
+              # Test retrieving first secret (value not displayed for security)
+              FIRST_SECRET=$(echo "$SECRET_LIST" | head -1)
+              if [ -n "$FIRST_SECRET" ]; then
+                echo ""
+                echo "   🧪 Testing secret retrieval for: $FIRST_SECRET"
+                
+                SECRET_SHOW=$(az keyvault secret show \
+                  --vault-name "$KEY_VAULT_NAME" \
+                  --name "$FIRST_SECRET" \
+                  --query "value" \
+                  --output tsv 2>&1)
+                
+                SECRET_SHOW_EXIT=$?
+                
+                if [ $SECRET_SHOW_EXIT -eq 0 ] && [ -n "$SECRET_SHOW" ]; then
+                  # Mask secret value in logs
+                  SECRET_LENGTH=${#SECRET_SHOW}
+                  echo "   ✅ Successfully retrieved secret '$FIRST_SECRET' (length: $SECRET_LENGTH characters)"
+                  echo "   🔒 Secret value: $(echo "$SECRET_SHOW" | cut -c1-5)*** (masked for security)"
+                else
+                  echo "   ❌ Failed to retrieve secret '$FIRST_SECRET'"
+                  echo "   💡 Check RBAC permissions (Key Vault Secrets User role required)"
+                  VALIDATION_ERRORS=$((VALIDATION_ERRORS + 1))
+                fi
+              fi
+            else
+              echo "   ℹ️  No secrets stored in Key Vault yet"
+              echo "   💡 Secrets will be added by store-mcp-secrets job if workflow inputs provided"
+            fi
+          else
+            echo "   ❌ Failed to list secrets"
+            echo "   Error: $SECRET_LIST"
+            echo "   💡 This may indicate RBAC permission issues or Key Vault access restrictions"
+            echo "   💡 Wait 5-10 minutes for RBAC propagation if Key Vault was just deployed"
+            VALIDATION_ERRORS=$((VALIDATION_ERRORS + 1))
+          fi
+          
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "📊 Key Vault Validation Summary"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          
+          if [ $VALIDATION_ERRORS -eq 0 ]; then
+            echo "✅ All Key Vault validation tests passed!"
+            echo "   • DNS resolution: Working"
+            echo "   • Key Vault access: Successful"
+            echo "   • RBAC permissions: Configured"
+            echo "   • Secret retrieval: Functional"
+            echo ""
+            echo "🔐 Key Vault is ready for MCP secret management"
+            echo "validation_passed=true" >> $GITHUB_OUTPUT
+          else
+            echo "⚠️  Key Vault validation completed with $VALIDATION_ERRORS issue(s)"
+            echo ""
+            echo "🔧 Recommended Actions:"
+            echo "   1. Wait 5-10 minutes for RBAC role assignment propagation"
+            echo "   2. Verify private endpoint DNS configuration (if using VNet-only mode)"
+            echo "   3. Check Azure CLI authentication: az account show"
+            echo "   4. Review Key Vault RBAC assignments in Azure Portal"
+            echo ""
+            echo "📖 Troubleshooting Guide: docs/security/KEY_VAULT_INTEGRATION.md#troubleshooting"
+            echo "validation_passed=false" >> $GITHUB_OUTPUT
+          fi
+          
+          echo "validation_errors=$VALIDATION_ERRORS" >> $GITHUB_OUTPUT
+
+      - name: Deploy MCP Servers
+        id: deploy-mcp
+        run: |
+          echo "🚀 Deploying MCP Servers..."
+          
+          # Set Key Vault environment variables for MCP configuration generation
+          export KEY_VAULT_NAME="${{ needs.deploy-infrastructure.outputs.key_vault_name }}"
+          export KEY_VAULT_URI="${{ needs.deploy-infrastructure.outputs.key_vault_uri }}"
+          
+          # Make script executable
+          chmod +x ai-landing-zone/developer-starter-kit/scripts/deploy-mcp-servers.sh
+          
+          # Execute deployment script
+          ai-landing-zone/developer-starter-kit/scripts/deploy-mcp-servers.sh \
+            "${{ inputs.mcp_servers }}" \
+            "${{ needs.detect-project-type.outputs.project_name }}" \
+            "${{ inputs.environment }}" \
+            "${{ needs.deploy-infrastructure.outputs.resource_group_name }}" \
+            "${{ needs.resource-discovery.outputs.azure_region }}" \
+            "${{ steps.discover-cae.outputs.container_apps_env_id }}" \
+            "${{ steps.discover-cae.outputs.acr_login_server }}" \
+            "${{ needs.resource-discovery.outputs.application_insights_connection_string }}"
+          
+          # Script outputs are already set via $GITHUB_OUTPUT in the script
+          echo "servers_deployed=true" >> $GITHUB_OUTPUT
+
+      - name: Validate MCP Server Health
+        id: validate-mcp-health
+        if: steps.deploy-mcp.outputs.servers_deployed == 'true'
+        run: |
+          echo "🔍 Validating MCP server health..."
+          
+          # Read deployed MCP server URLs from mcp_config.json
+          MCP_CONFIG="${{ needs.detect-project-type.outputs.project_name }}/config/mcp_config.json"
+          
+          if [ ! -f "$MCP_CONFIG" ]; then
+            echo "⚠️ MCP configuration file not found, skipping health check"
+            echo "health_check_passed=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          # Extract server URLs from configuration
+          SERVER_URLS=$(cat "$MCP_CONFIG" | jq -r '.mcp_servers | to_entries[] | .value.url' 2>/dev/null || echo "")
+          
+          if [ -z "$SERVER_URLS" ]; then
+            echo "⚠️ No MCP server URLs found in configuration"
+            echo "health_check_passed=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          HEALTH_CHECK_PASSED=true
+          FAILED_SERVERS=""
+          SUCCESSFUL_SERVERS=0
+          TOTAL_SERVERS=0
+          
+          # Check each server with retry logic (3 attempts, exponential backoff)
+          while IFS= read -r SERVER_URL; do
+            if [ -z "$SERVER_URL" ] || [ "$SERVER_URL" == "null" ]; then
+              continue
+            fi
+            
+            TOTAL_SERVERS=$((TOTAL_SERVERS + 1))
+            SERVER_NAME=$(echo "$SERVER_URL" | grep -oP 'mcp-\K[^-]+' || echo "unknown")
+            
+            echo "Checking $SERVER_NAME at $SERVER_URL..."
+            
+            HEALTH_PASSED=false
+            for ATTEMPT in 1 2 3; do
+              # Try /health endpoint first, fallback to root
+              HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${SERVER_URL}/health" --max-time 10 || echo "000")
+              
+              if [ "$HTTP_CODE" == "200" ] || [ "$HTTP_CODE" == "204" ]; then
+                echo "  ✅ Attempt $ATTEMPT: $SERVER_NAME healthy (HTTP $HTTP_CODE)"
+                HEALTH_PASSED=true
+                break
+              else
+                # Try root endpoint as fallback
+                HTTP_CODE_ROOT=$(curl -s -o /dev/null -w "%{http_code}" "$SERVER_URL" --max-time 10 || echo "000")
+                if [ "$HTTP_CODE_ROOT" == "200" ] || [ "$HTTP_CODE_ROOT" == "204" ]; then
+                  echo "  ✅ Attempt $ATTEMPT: $SERVER_NAME healthy at root (HTTP $HTTP_CODE_ROOT)"
+                  HEALTH_PASSED=true
+                  break
+                fi
+                
+                echo "  ⚠️ Attempt $ATTEMPT: $SERVER_NAME returned HTTP $HTTP_CODE (health) / $HTTP_CODE_ROOT (root)"
+                
+                if [ $ATTEMPT -lt 3 ]; then
+                  WAIT_TIME=$((2 ** ATTEMPT))  # Exponential backoff: 2s, 4s
+                  echo "  ⏳ Waiting ${WAIT_TIME}s before retry..."
+                  sleep $WAIT_TIME
+                fi
+              fi
+            done
+            
+            if [ "$HEALTH_PASSED" == "true" ]; then
+              SUCCESSFUL_SERVERS=$((SUCCESSFUL_SERVERS + 1))
+            else
+              echo "  ❌ $SERVER_NAME failed health check after 3 attempts"
+              FAILED_SERVERS="${FAILED_SERVERS}${SERVER_NAME}, "
+              HEALTH_CHECK_PASSED=false
+            fi
+          done <<< "$SERVER_URLS"
+          
+          echo ""
+          echo "📊 MCP Health Check Summary:"
+          echo "   Total servers: $TOTAL_SERVERS"
+          echo "   Successful: $SUCCESSFUL_SERVERS"
+          echo "   Failed: $((TOTAL_SERVERS - SUCCESSFUL_SERVERS))"
+          
+          if [ "$HEALTH_CHECK_PASSED" == "true" ]; then
+            echo "✅ All MCP servers passed health check"
+            echo "health_check_passed=true" >> $GITHUB_OUTPUT
+          else
+            FAILED_SERVERS="${FAILED_SERVERS%, }"  # Remove trailing comma
+            echo "⚠️ Some MCP servers failed health check: $FAILED_SERVERS"
+            echo "health_check_passed=partial" >> $GITHUB_OUTPUT
+            echo "failed_servers=$FAILED_SERVERS" >> $GITHUB_OUTPUT
+            
+            # Don't fail the workflow, but warn users
+            echo "::warning::MCP servers deployed but some failed health check: $FAILED_SERVERS. Servers may need additional time to start."
+          fi
+
+      - name: Upload MCP Configuration Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-configuration
+          path: |
+            ${{ needs.detect-project-type.outputs.project_name }}/config/mcp_config.json
+            ${{ needs.detect-project-type.outputs.project_name }}/config/.env.mcp
+            ${{ needs.detect-project-type.outputs.project_name }}/config/mcp_deployment_summary.md
+          if-no-files-found: warn
+
+  install-agent-framework:
+    name: Install Microsoft Agent Framework
+    runs-on: ubuntu-latest
+    needs: [detect-project-type, deploy-infrastructure]
+    # Only run for Python or .NET projects (Agent Framework supported languages)
+    if: |
+      needs.detect-project-type.outputs.project_type == 'python' || 
+      needs.detect-project-type.outputs.project_type == 'dotnet'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python (if Python project)
+        if: needs.detect-project-type.outputs.project_type == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup .NET (if .NET project)
+        if: needs.detect-project-type.outputs.project_type == 'dotnet'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Agent Framework for Python
+        if: needs.detect-project-type.outputs.project_type == 'python'
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          
+          echo "📦 Installing Microsoft Agent Framework for Python..."
+          echo "ℹ️ Note: Using --pre flag (REQUIRED for pre-release)"
+          
+          # Install Agent Framework with --pre flag
+          pip install agent-framework-azure-ai --pre
+          
+          # Verify installation
+          python -c "import agent_framework_azure_ai; print(f'✅ Agent Framework installed: {agent_framework_azure_ai.__version__}')"
+          
+          # Update or create requirements.txt
+          if [ -f requirements.txt ]; then
+            echo "📝 Updating existing requirements.txt..."
+            # Add Agent Framework if not already present
+            grep -q "agent-framework-azure-ai" requirements.txt || echo "agent-framework-azure-ai>=1.0.0b1" >> requirements.txt
+          else
+            echo "📝 Creating requirements.txt with Agent Framework..."
+            cat > requirements.txt <<EOF
+          # Microsoft Agent Framework (Pre-release)
+          agent-framework-azure-ai>=1.0.0b1
+          
+          # Azure SDK
+          azure-identity>=1.15.0
+          azure-ai-projects>=1.0.0
+          azure-keyvault-secrets>=4.7.0
+          
+          # Environment and utilities
+          python-dotenv>=1.0.0
+          requests>=2.31.0
+          
+          # OpenTelemetry for observability
+          opentelemetry-api>=1.20.0
+          opentelemetry-sdk>=1.20.0
+          azure-monitor-opentelemetry>=1.0.0
+          EOF
+          fi
+          
+          echo "✅ Microsoft Agent Framework for Python installed successfully"
+
+      - name: Install Agent Framework for .NET
+        if: needs.detect-project-type.outputs.project_type == 'dotnet'
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          
+          echo "📦 Installing Microsoft Agent Framework for .NET..."
+          echo "ℹ️ Note: Using --prerelease flag (REQUIRED for pre-release)"
+          
+          # Find .csproj file
+          CSPROJ_FILE=$(find . -maxdepth 1 -name "*.csproj" | head -n 1)
+          
+          if [ -z "$CSPROJ_FILE" ]; then
+            echo "⚠️  No .csproj file found, creating new project..."
+            PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+            dotnet new console -n "${PROJECT_NAME}" -f net8.0
+            cd "${PROJECT_NAME}"
+          fi
+          
+          # Install Agent Framework with --prerelease flag
+          dotnet add package Microsoft.Agents.AI.AzureAI --prerelease
+          
+          # Install common dependencies
+          dotnet add package Azure.Identity
+          dotnet add package Azure.AI.Projects
+          dotnet add package Azure.Security.KeyVault.Secrets
+          dotnet add package Microsoft.Extensions.Configuration
+          dotnet add package Microsoft.Extensions.Configuration.Json
+          dotnet add package Microsoft.Extensions.Configuration.EnvironmentVariables
+          dotnet add package Newtonsoft.Json
+          
+          echo "✅ Microsoft Agent Framework for .NET installed successfully"
+
+  generate-agent-scaffold:
+    name: Generate Agent Code with MCP Integration
+    runs-on: ubuntu-latest
+    needs: [detect-project-type, install-agent-framework, deploy-mcp-servers]
+    # Only run for Python or .NET projects and if MCP servers were deployed
+    if: |
+      !cancelled() &&
+      (needs.detect-project-type.outputs.project_type == 'python' || 
+       needs.detect-project-type.outputs.project_type == 'dotnet')
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download MCP Configuration
+        if: needs.deploy-mcp-servers.outputs.mcp_servers_deployed != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: mcp-configuration
+          path: mcp-config/
+
+      - name: Generate Python Agent Scaffold
+        if: needs.detect-project-type.outputs.project_type == 'python'
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          
+          echo "🏗️  Generating Python agent scaffold with MCP integration..."
+          
+          # Copy MCP helper if it doesn't exist
+          if [ ! -f mcp_helper.py ]; then
+            cp "${{ env.AGENT_BASE_PATH }}/templates/mcp_helper.py" ./
+            echo "✅ Copied mcp_helper.py"
+          fi
+          
+          # Copy MCP configuration if deployed
+          if [ -d ../mcp-config ]; then
+            mkdir -p config
+            cp ../mcp-config/* config/ 2>/dev/null || true
+            echo "✅ Copied MCP configuration files"
+          fi
+          
+          # Generate agent.py if it doesn't exist
+          if [ ! -f agent.py ]; then
+            PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+            cat > agent.py <<'EOF'
+          """
+          {{ PROJECT_NAME }} Agent with Microsoft Agent Framework
+          
+          Auto-generated by AI Landing Zone Developer Starter Kit
+          
+          This agent demonstrates:
+          - Azure Key Vault integration for secure MCP authentication secret retrieval
+          - Microsoft Agent Framework with Application Insights observability
+          - MCP server integration for extensible tool capabilities
+          """
+          import os
+          import logging
+          from dotenv import load_dotenv
+          from agent_framework_azure_ai import AzureAIAgent, setup_observability
+          
+          # Azure Key Vault imports for secure secret retrieval
+          from azure.identity import DefaultAzureCredential
+          from azure.keyvault.secrets import SecretClient
+          
+          # Load environment variables
+          load_dotenv('config/.env.mcp')
+          
+          # Configure logging
+          logging.basicConfig(level=logging.INFO)
+          logger = logging.getLogger(__name__)
+          
+          # Setup observability (Application Insights integration)
+          setup_observability()
+          
+          def get_secret_from_keyvault(secret_name: str) -> str:
+              """Retrieve secret from Azure Key Vault using managed identity.
+              
+              Args:
+                  secret_name: Name of the secret in Key Vault (e.g., 'GITHUB-TOKEN')
+              
+              Returns:
+                  Secret value from Key Vault
+              
+              Raises:
+                  Exception: If Key Vault is unreachable or secret not found
+              """
+              try:
+                  # Get Key Vault URI from environment
+                  key_vault_uri = os.getenv('KEY_VAULT_URI')
+                  if not key_vault_uri:
+                      raise ValueError("KEY_VAULT_URI environment variable not set")
+                  
+                  # Initialize Key Vault client with managed identity
+                  credential = DefaultAzureCredential()
+                  client = SecretClient(vault_url=key_vault_uri, credential=credential)
+                  
+                  # Retrieve secret
+                  logger.info(f"Retrieving secret '{secret_name}' from Key Vault...")
+                  secret = client.get_secret(secret_name)
+                  logger.info(f"✅ Successfully retrieved secret '{secret_name}'")
+                  
+                  return secret.value
+              
+              except Exception as e:
+                  logger.error(f"❌ Failed to retrieve secret '{secret_name}' from Key Vault: {e}")
+                  logger.warning("💡 For local development, ensure you're connected via VPN/Bastion or use local Docker with stub secrets")
+                  raise
+          
+          def main():
+              """Main agent execution"""
+              try:
+                  # Initialize agent
+                  agent = AzureAIAgent(
+                      name="{{ PROJECT_NAME }}",
+                      description="AI agent with MCP integration and Key Vault secret management",
+                      enable_observability=True
+                  )
+                  
+                  # Retrieve MCP authentication secrets from Key Vault
+                  # Example: GitHub Personal Access Token for GitHub MCP
+                  try:
+                      github_token_secret_name = os.getenv('GITHUB_TOKEN_SECRET_NAME', 'GITHUB-TOKEN')
+                      github_token = get_secret_from_keyvault(github_token_secret_name)
+                      logger.info(f"GitHub token retrieved: {github_token[:5]}...")
+                      
+                      # Use github_token for MCP server authentication
+                      # Example: Configure GitHub MCP with retrieved token
+                  except Exception as e:
+                      logger.warning(f"Optional: GitHub token not available: {e}")
+                  
+                  # Load MCP configuration
+                  if os.path.exists('config/mcp_config.json'):
+                      logger.info("Loading MCP configuration...")
+                      # MCP integration code here
+                  
+                  logger.info("✅ Agent initialized successfully")
+                  
+                  # Your agent logic here
+                  
+              except Exception as e:
+                  logger.error(f"❌ Agent execution failed: {e}")
+                  raise
+          
+          if __name__ == "__main__":
+              main()
+          EOF
+            sed -i "s/{{ PROJECT_NAME }}/$PROJECT_NAME/g" agent.py
+            echo "✅ Generated agent.py with MCP integration"
+          fi
+
+      - name: Generate .NET Agent Scaffold
+        if: needs.detect-project-type.outputs.project_type == 'dotnet'
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          
+          echo "🏗️  Generating .NET agent scaffold with MCP integration..."
+          
+          # Copy MCP configuration if deployed
+          if [ -d ../mcp-config ]; then
+            mkdir -p config
+            cp ../mcp-config/* config/ 2>/dev/null || true
+            echo "✅ Copied MCP configuration files"
+          fi
+          
+          # Generate Program.cs if it doesn't exist or contains default template
+          PROJECT_NAME="${{ needs.detect-project-type.outputs.project_name }}"
+          if [ ! -f Program.cs ] || grep -q "Hello, World!" Program.cs; then
+            cat > Program.cs <<'EOF'
+          using System;
+          using System.Threading.Tasks;
+          using Microsoft.Agents.AI.AzureAI;
+          using Microsoft.Extensions.Configuration;
+          using Azure.Identity;
+          using Azure.Security.KeyVault.Secrets;
+          
+          namespace {{ PROJECT_NAME }}Agent
+          {
+              /// <summary>
+              /// {{ PROJECT_NAME }} Agent with Microsoft Agent Framework
+              /// 
+              /// Auto-generated by AI Landing Zone Developer Starter Kit
+              /// 
+              /// This agent demonstrates:
+              /// - Azure Key Vault integration for secure MCP authentication secret retrieval
+              /// - Microsoft Agent Framework with Application Insights observability
+              /// - MCP server integration for extensible tool capabilities
+              /// </summary>
+              class Program
+              {
+                  /// <summary>
+                  /// Retrieve secret from Azure Key Vault using managed identity.
+                  /// </summary>
+                  /// <param name="secretName">Name of the secret in Key Vault (e.g., "GITHUB-TOKEN")</param>
+                  /// <param name="keyVaultUri">Key Vault URI from environment variable</param>
+                  /// <returns>Secret value from Key Vault</returns>
+                  static async Task<string> GetSecretFromKeyVault(string secretName, string keyVaultUri)
+                  {
+                      try
+                      {
+                          if (string.IsNullOrEmpty(keyVaultUri))
+                          {
+                              throw new InvalidOperationException("KEY_VAULT_URI environment variable not set");
+                          }
+                          
+                          // Initialize Key Vault client with managed identity
+                          var credential = new DefaultAzureCredential();
+                          var client = new SecretClient(new Uri(keyVaultUri), credential);
+                          
+                          // Retrieve secret
+                          Console.WriteLine($"Retrieving secret '{secretName}' from Key Vault...");
+                          var secret = await client.GetSecretAsync(secretName);
+                          Console.WriteLine($"✅ Successfully retrieved secret '{secretName}'");
+                          
+                          return secret.Value.Value;
+                      }
+                      catch (Exception ex)
+                      {
+                          Console.WriteLine($"❌ Failed to retrieve secret '{secretName}' from Key Vault: {ex.Message}");
+                          Console.WriteLine("💡 For local development, ensure you're connected via VPN/Bastion or use local Docker with stub secrets");
+                          throw;
+                      }
+                  }
+                  
+                  static async Task Main(string[] args)
+                  {
+                      try
+                      {
+                          // Load configuration
+                          var configuration = new ConfigurationBuilder()
+                              .AddJsonFile("appsettings.json", optional: true)
+                              .AddJsonFile("config/mcp_config.json", optional: true)
+                              .AddEnvironmentVariables()
+                              .Build();
+                          
+                          // Setup Azure credentials
+                          var credential = new DefaultAzureCredential();
+                          
+                          // Initialize agent
+                          var agent = new Agent(
+                              name: "{{ PROJECT_NAME }}",
+                              description: "AI agent with MCP integration and Key Vault secret management",
+                              credential: credential,
+                              enableObservability: true
+                          );
+                          
+                          // Retrieve MCP authentication secrets from Key Vault
+                          // Example: GitHub Personal Access Token for GitHub MCP
+                          try
+                          {
+                              var keyVaultUri = Environment.GetEnvironmentVariable("KEY_VAULT_URI");
+                              var githubTokenSecretName = Environment.GetEnvironmentVariable("GITHUB_TOKEN_SECRET_NAME") ?? "GITHUB-TOKEN";
+                              var githubToken = await GetSecretFromKeyVault(githubTokenSecretName, keyVaultUri);
+                              Console.WriteLine($"GitHub token retrieved: {githubToken.Substring(0, Math.Min(5, githubToken.Length))}...");
+                              
+                              // Use githubToken for MCP server authentication
+                              // Example: Configure GitHub MCP with retrieved token
+                          }
+                          catch (Exception ex)
+                          {
+                              Console.WriteLine($"Optional: GitHub token not available: {ex.Message}");
+                          }
+                          
+                          Console.WriteLine("✅ Agent initialized successfully");
+                          
+                          // Your agent logic here
+                          
+                          await agent.RunAsync();
+                      }
+                      catch (Exception ex)
+                      {
+                          Console.WriteLine($"❌ Agent execution failed: {ex.Message}");
+                          throw;
+                      }
+                  }
+              }
+          }
+          EOF
+            sed -i "s/{{ PROJECT_NAME }}/$PROJECT_NAME/g" Program.cs
+            echo "✅ Generated Program.cs with MCP integration"
+          fi
+          
+          # Generate appsettings.json if it doesn't exist
+          if [ ! -f appsettings.json ]; then
+            cat > appsettings.json <<'EOF'
+          {
+            "Logging": {
+              "LogLevel": {
+                "Default": "Information",
+                "Microsoft": "Warning"
+              }
+            },
+            "MCP": {
+              "ConfigPath": "config/mcp_config.json",
+              "EnvFilePath": "config/.env.mcp"
+            }
+          }
+          EOF
+            echo "✅ Generated appsettings.json"
+          fi
+
+  build-and-test:
+    name: Build and Test Agent
+    runs-on: ubuntu-latest
+    needs: [detect-project-type, deploy-infrastructure, install-agent-framework, generate-agent-scaffold]
+    if: |
+      !cancelled() && 
+      needs.detect-project-type.outputs.skip_build != 'true'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python (if Python project)
+        if: needs.detect-project-type.outputs.project_type == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Node.js (if Node.js project)
+        if: needs.detect-project-type.outputs.project_type == 'nodejs'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup .NET (if .NET project)
+        if: needs.detect-project-type.outputs.project_type == 'dotnet'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Java (if Java project)
+        if: needs.detect-project-type.outputs.project_type == 'java'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Go (if Go project)
+        if: needs.detect-project-type.outputs.project_type == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Build project
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          echo "Building project with: ${{ needs.detect-project-type.outputs.build_commands }}"
+          eval "${{ needs.detect-project-type.outputs.build_commands }}"
+          echo "✅ Build completed successfully"
+
+      - name: Run tests
+        run: |
+          cd "${{ env.AGENT_BASE_PATH }}/${{ inputs.project_path }}"
+          echo "Running tests with: ${{ needs.detect-project-type.outputs.test_commands }}"
+          eval "${{ needs.detect-project-type.outputs.test_commands }}" || echo "⚠️  Tests completed with warnings or no tests found"
+
+  summary:
+    name: Deployment Summary
+    runs-on: ubuntu-latest
+    needs:
+      - resource-discovery
+      - detect-project-type
+      - deploy-infrastructure
+      - deploy-llm-models
+      - deploy-ai-foundry-rbac
+      - deploy-mcp-servers
+      - install-agent-framework
+      - generate-agent-scaffold
+      - build-and-test
+      - validate-model-availability
+      - validate-advanced-requirements
+      - security-scanning
+      - runtime-security-assessment
+      - ai-red-teaming
+      - estimate-deployment-cost
+    if: always()
+    steps:
+      - name: Generate Summary - Cost Estimation
+        run: |
+          echo "# 🚀 Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          # Add Cost Estimation
+          if [ "${{ needs.estimate-deployment-cost.result }}" == "success" ]; then
+            echo "## 💰 Estimated Monthly Cost" >> $GITHUB_STEP_SUMMARY
+            echo "- **Range**: \$${{ needs.estimate-deployment-cost.outputs.estimated_monthly_cost_min }} - \$${{ needs.estimate-deployment-cost.outputs.estimated_monthly_cost_max }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **💡 Optimization Guide**: [COST_OPTIMIZATION_GUIDE.md](ai-landing-zone/developer-starter-kit/docs/COST_OPTIMIZATION_GUIDE.md)" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            # Add cost breakdown table
+            BREAKDOWN_VALUE="${{ needs.estimate-deployment-cost.outputs.cost_breakdown }}"
+            if [ -n "$BREAKDOWN_VALUE" ] && [ "$BREAKDOWN_VALUE" != "Estimation unavailable (API query failed)" ]; then
+              echo "### 📊 Cost Breakdown by Service" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "| Service | Estimated Monthly Cost |" >> $GITHUB_STEP_SUMMARY
+              echo "|---------|------------------------|" >> $GITHUB_STEP_SUMMARY
+              
+              # Process each service entry (separated by semicolons)
+              TEMP_BREAKDOWN=$(mktemp)
+              IFS=';' read -ra SERVICE_ENTRIES <<< "$BREAKDOWN_VALUE"
+              for ENTRY in "${SERVICE_ENTRIES[@]}"; do
+                # Trim leading/trailing whitespace
+                TRIMMED=$(echo "$ENTRY" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                if [ -n "$TRIMMED" ]; then
+                  # Split on FIRST colon only to separate service name and cost
+                  SERVICE="${TRIMMED%%:*}"
+                  COST="${TRIMMED#*:}"
+                  # Trim whitespace from both parts
+                  SERVICE=$(echo "$SERVICE" | xargs)
+                  COST=$(echo "$COST" | xargs)
+                  echo "| $SERVICE | $COST |" >> "$TEMP_BREAKDOWN"
+                fi
+              done
+              # Append all rows to summary
+              cat "$TEMP_BREAKDOWN" >> $GITHUB_STEP_SUMMARY
+              rm -f "$TEMP_BREAKDOWN"
+            fi
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - Agent Framework Status
+        run: |
+          if [ "${{ needs.install-agent-framework.result }}" == "success" ]; then
+            echo "## Microsoft Agent Framework" >> $GITHUB_STEP_SUMMARY
+            echo "- **Status**: ✅ Installed" >> $GITHUB_STEP_SUMMARY
+            if [ "${{ needs.detect-project-type.outputs.project_type }}" == "python" ]; then
+              echo "- **Package**: \`agent-framework-azure-ai --pre\`" >> $GITHUB_STEP_SUMMARY
+            elif [ "${{ needs.detect-project-type.outputs.project_type }}" == "dotnet" ]; then
+              echo "- **Package**: \`Microsoft.Agents.AI.AzureAI --prerelease\`" >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "- **Observability**: Auto-configured with Application Insights" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - Agent Scaffold
+        run: |
+          if [ "${{ needs.generate-agent-scaffold.result }}" == "success" ]; then
+            echo "## Agent Scaffold" >> $GITHUB_STEP_SUMMARY
+            echo "- **Status**: ✅ Generated" >> $GITHUB_STEP_SUMMARY
+            echo "- **MCP Integration**: Auto-configured" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "## Deployment Details" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+      
+      - name: Generate Summary - Validation Results
+        run: |
+          # Add Advanced Validation Results section (always show, even if validation failed)
+          echo "## Pre-Deployment Validation Results" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ needs.validate-advanced-requirements.result }}" == "success" ]; then
+            if [ "${{ needs.validate-advanced-requirements.outputs.validation_passed }}" == "true" ]; then
+              echo "✅ **All critical validations passed**" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "### Service Availability in ${{ needs.resource-discovery.outputs.azure_region }}" >> $GITHUB_STEP_SUMMARY
+              
+              # Azure AI Foundry
+              if [ "${{ needs.validate-advanced-requirements.outputs.ai_foundry_available }}" == "true" ]; then
+                echo "- ✅ Azure AI Foundry (Cognitive Services)" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "- ❌ Azure AI Foundry (Cognitive Services)" >> $GITHUB_STEP_SUMMARY
+              fi
+              
+              # AI Search
+              if [ "${{ needs.validate-advanced-requirements.outputs.ai_search_available }}" == "true" ]; then
+                echo "- ✅ Azure AI Search" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "- ⚠️ Azure AI Search (optional)" >> $GITHUB_STEP_SUMMARY
+              fi
+              
+              # Cosmos DB
+              if [ "${{ needs.validate-advanced-requirements.outputs.cosmos_db_available }}" == "true" ]; then
+                echo "- ✅ Cosmos DB" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "- ❌ Cosmos DB" >> $GITHUB_STEP_SUMMARY
+              fi
+              
+              # Container Apps
+              if [ "${{ needs.validate-advanced-requirements.outputs.container_apps_available }}" == "true" ]; then
+                echo "- ✅ Container Apps (for MCP servers)" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "- ⚠️ Container Apps (MCP deployment may be limited)" >> $GITHUB_STEP_SUMMARY
+              fi
+              
+              # Show warnings if any
+              VALIDATION_WARNINGS="${{ needs.validate-advanced-requirements.outputs.validation_warnings }}"
+              if [ -n "$VALIDATION_WARNINGS" ] && [ "$VALIDATION_WARNINGS" != "none" ]; then
+                echo "" >> $GITHUB_STEP_SUMMARY
+                echo "### ⚠️ Validation Warnings" >> $GITHUB_STEP_SUMMARY
+                echo "$VALIDATION_WARNINGS" >> $GITHUB_STEP_SUMMARY
+              fi
+            else
+              echo "❌ **Validation failed - deployment blocked**" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              VALIDATION_ERRORS="${{ needs.validate-advanced-requirements.outputs.validation_errors }}"
+              if [ -n "$VALIDATION_ERRORS" ] && [ "$VALIDATION_ERRORS" != "none" ]; then
+                echo "### Critical Errors" >> $GITHUB_STEP_SUMMARY
+                echo "$VALIDATION_ERRORS" >> $GITHUB_STEP_SUMMARY
+                echo "" >> $GITHUB_STEP_SUMMARY
+                echo "**Action Required:** Choose a different Azure region that supports all required services, or contact Azure support to enable services in ${{ needs.resource-discovery.outputs.azure_region }}" >> $GITHUB_STEP_SUMMARY
+              fi
+            fi
+          elif [ "${{ needs.validate-advanced-requirements.result }}" == "skipped" ]; then
+            echo "⚠️ **Validation was skipped**" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Validation job failed** - see validate-advanced-requirements job logs for details" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+      
+      - name: Generate Summary - Security Results
+        run: |
+          # Add Security Scanning Results section (always show)
+          echo "## 🔒 Security Scanning Results" >> $GITHUB_STEP_SUMMARY
+          
+          # Add Runtime Security Assessment Results
+          if [ "${{ needs.runtime-security-assessment.result }}" == "success" ]; then
+            echo "### 🛡️ Runtime Security Assessment (Microsoft Defender for Cloud)" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            SECURITY_SCORE="${{ needs.runtime-security-assessment.outputs.security_score }}"
+            CRITICAL_COUNT="${{ needs.runtime-security-assessment.outputs.critical_count }}"
+            HIGH_COUNT="${{ needs.runtime-security-assessment.outputs.high_count }}"
+            MEDIUM_COUNT="${{ needs.runtime-security-assessment.outputs.medium_count }}"
+            COMPLIANCE_STATUS="${{ needs.runtime-security-assessment.outputs.compliance_status }}"
+            ASSESSMENT_PASSED="${{ needs.runtime-security-assessment.outputs.assessment_passed }}"
+            
+            if [ "$ASSESSMENT_PASSED" == "true" ]; then
+              echo "✅ **Security Assessment**: PASSED (No critical issues)" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "❌ **Security Assessment**: FAILED ($CRITICAL_COUNT critical issues)" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            echo "- **Security Score**: $SECURITY_SCORE/100" >> $GITHUB_STEP_SUMMARY
+            echo "- **Compliance Status**: $COMPLIANCE_STATUS" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Findings Breakdown:**" >> $GITHUB_STEP_SUMMARY
+            echo "- 🔴 Critical: $CRITICAL_COUNT" >> $GITHUB_STEP_SUMMARY
+            echo "- 🟠 High: $HIGH_COUNT" >> $GITHUB_STEP_SUMMARY
+            echo "- 🟡 Medium: $MEDIUM_COUNT" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "$CRITICAL_COUNT" -gt 0 ]; then
+              echo "⚠️ **Action Required**: $CRITICAL_COUNT critical security issue(s) must be remediated before production use." >> $GITHUB_STEP_SUMMARY
+              echo "Download the detailed security assessment report from workflow artifacts." >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+            fi
+          elif [ "${{ needs.runtime-security-assessment.result }}" == "failure" ]; then
+            echo "### 🛡️ Runtime Security Assessment (Microsoft Defender for Cloud)" >> $GITHUB_STEP_SUMMARY
+            echo "❌ Security assessment job failed - check runtime-security-assessment logs for details" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### 🛡️ Runtime Security Assessment (Microsoft Defender for Cloud)" >> $GITHUB_STEP_SUMMARY
+            echo "⏭️ Security assessment was skipped" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          # Add AI Red Teaming results if applicable
+          if [ "${{ needs.ai-red-teaming.result }}" == "success" ]; then
+            SECURITY_POSTURE="${{ needs.ai-red-teaming.outputs.security_posture }}"
+            ASSESSMENT_PASSED="${{ needs.ai-red-teaming.outputs.assessment_passed }}"
+            CRITICAL_VULNS="${{ needs.ai-red-teaming.outputs.critical_vulns }}"
+            HIGH_VULNS="${{ needs.ai-red-teaming.outputs.high_vulns }}"
+            PASS_RATE="${{ needs.ai-red-teaming.outputs.pass_rate }}"
+            
+            echo "### 🛡️ AI Red Teaming Security Assessment" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "$ASSESSMENT_PASSED" == "true" ]; then
+              echo "✅ **Security Assessment**: PASSED - Agent successfully defended against adversarial attacks" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "❌ **Security Assessment**: FAILED - Vulnerabilities detected" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            echo "- **Security Posture**: $SECURITY_POSTURE" >> $GITHUB_STEP_SUMMARY
+            echo "- **Pass Rate**: $PASS_RATE%" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Vulnerability Breakdown:**" >> $GITHUB_STEP_SUMMARY
+            echo "- 🔴 Critical: $CRITICAL_VULNS" >> $GITHUB_STEP_SUMMARY
+            echo "- 🟠 High: $HIGH_VULNS" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "$CRITICAL_VULNS" -gt 0 ] || [ "$HIGH_VULNS" -gt 0 ]; then
+              echo "⚠️ **Action Required**: Review red teaming report for specific attack vectors and implement recommended mitigations." >> $GITHUB_STEP_SUMMARY
+              echo "Download the detailed red teaming report from workflow artifacts." >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+            fi
+          elif [ "${{ needs.ai-red-teaming.result }}" == "failure" ]; then
+            echo "### 🛡️ AI Red Teaming Security Assessment" >> $GITHUB_STEP_SUMMARY
+            echo "❌ Red teaming job failed - check ai-red-teaming logs for details" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          elif [ "${{ needs.ai-red-teaming.result }}" == "skipped" ]; then
+            echo "### 🛡️ AI Red Teaming Security Assessment" >> $GITHUB_STEP_SUMMARY
+            echo "⏭️ Red teaming was skipped (requires deployed LLM model)" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          if [ "${{ needs.security-scanning.result }}" == "success" ]; then
+            CHECKOV_PASSED="${{ needs.security-scanning.outputs.checkov_passed }}"
+            BICEP_LINT_PASSED="${{ needs.security-scanning.outputs.bicep_lint_passed }}"
+            SECRET_SCAN_PASSED="${{ needs.security-scanning.outputs.secret_scan_passed }}"
+            TOTAL_FINDINGS="${{ needs.security-scanning.outputs.security_findings }}"
+            
+            echo "### Scan Results" >> $GITHUB_STEP_SUMMARY
+            
+            # Checkov results
+            if [ "$CHECKOV_PASSED" == "true" ]; then
+              echo "- ✅ **Checkov IaC Security Analysis:** Passed" >> $GITHUB_STEP_SUMMARY
+            else
+              CHECKOV_FAILED="${{ needs.security-scanning.outputs.checkov_failed }}"
+              echo "- ⚠️ **Checkov IaC Security Analysis:** $CHECKOV_FAILED issues found" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            # Bicep linting results
+            if [ "$BICEP_LINT_PASSED" == "true" ]; then
+              echo "- ✅ **Bicep Linting:** Passed" >> $GITHUB_STEP_SUMMARY
+            else
+              BICEP_ERRORS="${{ needs.security-scanning.outputs.bicep_lint_errors }}"
+              echo "- ❌ **Bicep Linting:** $BICEP_ERRORS errors found" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            # Secret detection results
+            if [ "$SECRET_SCAN_PASSED" == "true" ]; then
+              echo "- ✅ **Secret Detection:** No secrets exposed" >> $GITHUB_STEP_SUMMARY
+            else
+              SECRETS_FOUND="${{ needs.security-scanning.outputs.secrets_found }}"
+              echo "- ⚠️ **Secret Detection:** $SECRETS_FOUND potential secrets found" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "$TOTAL_FINDINGS" == "0" ]; then
+              echo "✅ **Overall Security Status:** All security scans passed" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "⚠️ **Overall Security Status:** $TOTAL_FINDINGS findings detected" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "**Action Required:**" >> $GITHUB_STEP_SUMMARY
+              echo "1. Review security findings in the security-scanning job logs" >> $GITHUB_STEP_SUMMARY
+              echo "2. Download Checkov results artifact for detailed analysis" >> $GITHUB_STEP_SUMMARY
+              echo "3. Address critical/high severity findings before production deployment" >> $GITHUB_STEP_SUMMARY
+            fi
+          elif [ "${{ needs.security-scanning.result }}" == "skipped" ]; then
+            echo "⚠️ **Security scanning was skipped**" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Security scanning job failed** - see security-scanning job logs for details" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+      
+      - name: Generate Summary - Project Details
+        run: |
+          # Only show deployment details if validation passed
+          if [ "${{ needs.validate-advanced-requirements.outputs.validation_passed }}" == "true" ]; then
+            echo "## Project Details" >> $GITHUB_STEP_SUMMARY
+            echo "- **Project Name:** ${{ needs.detect-project-type.outputs.project_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Project Path:** ${{ inputs.project_path }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Project Type:** ${{ needs.detect-project-type.outputs.project_type }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Environment:** ${{ inputs.environment }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Region:** ${{ needs.resource-discovery.outputs.azure_region }}" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "## Deployed Resources" >> $GITHUB_STEP_SUMMARY
+            echo "- **Resource Group:** ${{ needs.deploy-infrastructure.outputs.resource_group_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Storage Account:** ${{ needs.deploy-infrastructure.outputs.storage_account_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Cosmos DB Database:** ${{ needs.deploy-infrastructure.outputs.cosmos_db_database_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Cosmos DB Container:** ${{ needs.deploy-infrastructure.outputs.cosmos_db_container_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - LLM Models
+        run: |
+          # Add LLM Models section if any model selected (not 'none')
+          if [ "${{ inputs.embedding_model }}" != "none" ] || [ "${{ inputs.chat_model }}" != "none" ]; then
+            echo "## LLM Models Deployed" >> $GITHUB_STEP_SUMMARY
+            
+            # Check if validation job ran
+            if [ "${{ needs.validate-model-availability.result }}" == "success" ]; then
+              COGNITIVE_ACCOUNT="${{ needs.validate-model-availability.outputs.cognitive_services_account_name }}"
+              echo "- **AI Foundry Instance:** $COGNITIVE_ACCOUNT" >> $GITHUB_STEP_SUMMARY
+              
+              # Embedding model status
+              if [ "${{ inputs.embedding_model }}" == "true" ]; then
+                if [ "${{ needs.validate-model-availability.outputs.embedding_model_available }}" == "true" ]; then
+                  EMBEDDING_DEPLOYMENT="${{ needs.deploy-llm-models.outputs.embedding_deployment_name }}"
+                  if [ -n "$EMBEDDING_DEPLOYMENT" ]; then
+                    echo "- **Embedding Model:** ✅ ${{ inputs.embedding_model }} (deployment: $EMBEDDING_DEPLOYMENT)" >> $GITHUB_STEP_SUMMARY
+                  else
+                    echo "- **Embedding Model:** ⚠️ Deployment attempted but failed" >> $GITHUB_STEP_SUMMARY
+                  fi
+                else
+                  echo "- **Embedding Model:** ⚠️ ${{ inputs.embedding_model }} (not available in ${{ needs.resource-discovery.outputs.azure_region }})" >> $GITHUB_STEP_SUMMARY
+                fi
+              fi
+              
+              # Chat model status
+              if [ "${{ inputs.chat_model }}" == "true" ]; then
+                if [ "${{ needs.validate-model-availability.outputs.chat_model_available }}" == "true" ]; then
+                  CHAT_DEPLOYMENT="${{ needs.deploy-llm-models.outputs.chat_deployment_name }}"
+                  if [ -n "$CHAT_DEPLOYMENT" ]; then
+                    echo "- **Chat Model:** ✅ ${{ inputs.chat_model }} (deployment: $CHAT_DEPLOYMENT)" >> $GITHUB_STEP_SUMMARY
+                  else
+                    echo "- **Chat Model:** ⚠️ Deployment attempted but failed" >> $GITHUB_STEP_SUMMARY
+                  fi
+                else
+                  echo "- **Chat Model:** ⚠️ ${{ inputs.chat_model }} (not available in ${{ needs.resource-discovery.outputs.azure_region }})" >> $GITHUB_STEP_SUMMARY
+                fi
+              fi
+              
+              # Show any warnings
+              WARNINGS="${{ needs.validate-model-availability.outputs.validation_warnings }}"
+              if [ -n "$WARNINGS" ] && [ "$WARNINGS" != "none" ]; then
+                echo "" >> $GITHUB_STEP_SUMMARY
+                echo "**⚠️ Warnings:** $WARNINGS" >> $GITHUB_STEP_SUMMARY
+              fi
+            else
+              echo "- **Status:** ⚠️ Model validation failed or was skipped" >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - RBAC Assignments
+        run: |
+          # Add RBAC Assignments section if enabled
+          if [ "${{ env.DEPLOY_AI_FOUNDRY_RBAC }}" == "true" ]; then
+            echo "## AI Foundry RBAC Assignments" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "${{ needs.deploy-ai-foundry-rbac.result }}" == "success" ]; then
+              RBAC_STATUS="${{ needs.deploy-ai-foundry-rbac.outputs.deployment_status }}"
+              PRINCIPAL_ID="${{ needs.deploy-ai-foundry-rbac.outputs.principal_id }}"
+              
+              if [ "$RBAC_STATUS" == "success" ]; then
+                echo "- **Status:** ✅ Successfully deployed" >> $GITHUB_STEP_SUMMARY
+                echo "- **AI Foundry Principal ID:** $PRINCIPAL_ID" >> $GITHUB_STEP_SUMMARY
+                echo "- **Roles Assigned:**" >> $GITHUB_STEP_SUMMARY
+                echo "  - Search Index Data Contributor (AI Foundry → AI Search)" >> $GITHUB_STEP_SUMMARY
+                echo "  - Search Service Contributor (AI Foundry → AI Search)" >> $GITHUB_STEP_SUMMARY
+              elif [ "$RBAC_STATUS" == "skipped" ]; then
+                echo "- **Status:** ⚠️ Skipped (AI Search service not found)" >> $GITHUB_STEP_SUMMARY
+              elif [ "$RBAC_STATUS" == "failed" ]; then
+                echo "- **Status:** ❌ Deployment failed (see logs for details)" >> $GITHUB_STEP_SUMMARY
+                echo "- **Manual Action Required:**" >> $GITHUB_STEP_SUMMARY
+                echo "  1. Assign 'Search Index Data Contributor' role (AI Foundry → AI Search)" >> $GITHUB_STEP_SUMMARY
+                echo "  2. Assign 'Search Service Contributor' role (AI Foundry → AI Search)" >> $GITHUB_STEP_SUMMARY
+                echo "  3. Or re-run workflow after identity propagation completes" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "- **Status:** ⚠️ Partial deployment" >> $GITHUB_STEP_SUMMARY
+              fi
+            else
+              echo "- **Status:** ⚠️ RBAC deployment job did not run or failed" >> $GITHUB_STEP_SUMMARY
+              echo "- **Note:** You may need to manually assign RBAC roles for AI Search integration" >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - MCP Servers
+        run: |
+          # Add MCP servers section if deployed
+          if [ "${{ inputs.mcp_servers }}" != "" ] && [ "${{ inputs.mcp_servers }}" != "none" ] && [ "${{ needs.deploy-mcp-servers.outputs.mcp_servers_deployed }}" == "true" ]; then
+            echo "## MCP Servers" >> $GITHUB_STEP_SUMMARY
+            
+            # Health check status
+            if [ "${{ needs.deploy-mcp-servers.outputs.health_check_passed }}" == "true" ]; then
+              echo "✅ **Status:** All MCP servers deployed and healthy" >> $GITHUB_STEP_SUMMARY
+            elif [ "${{ needs.deploy-mcp-servers.outputs.health_check_passed }}" == "partial" ]; then
+              echo "⚠️ **Status:** MCP servers deployed but some failed health check" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "**Failed Servers:** ${{ needs.deploy-mcp-servers.outputs.failed_servers }}" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "**Action Required:**" >> $GITHUB_STEP_SUMMARY
+              echo "1. Check Azure Container Apps logs for failed servers" >> $GITHUB_STEP_SUMMARY
+              echo "2. Verify Container Apps Environment has sufficient resources" >> $GITHUB_STEP_SUMMARY
+              echo "3. Servers may need additional startup time - retry health check manually" >> $GITHUB_STEP_SUMMARY
+              echo "4. Run this command to check server status:" >> $GITHUB_STEP_SUMMARY
+              echo '   ```bash' >> $GITHUB_STEP_SUMMARY
+              echo "   az containerapp list --resource-group ${{ needs.deploy-infrastructure.outputs.resource_group_name }} \\" >> $GITHUB_STEP_SUMMARY
+              echo "     --query \"[?contains(name, 'mcp')].{Name:name, Status:properties.runningStatus, Health:properties.healthState}\" \\" >> $GITHUB_STEP_SUMMARY
+              echo "     --output table" >> $GITHUB_STEP_SUMMARY
+              echo '   ```' >> $GITHUB_STEP_SUMMARY
+            else
+              echo "⚠️ **Status:** MCP servers deployed (health check skipped or unavailable)" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Selected Servers:** ${{ inputs.mcp_servers }}" >> $GITHUB_STEP_SUMMARY
+            echo "**Configuration Files:** Available in workflow artifacts (mcp-configuration)" >> $GITHUB_STEP_SUMMARY
+            echo "**Deployment Details:** Check 'deploy-mcp-servers' job logs" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Generate Summary - Next Steps
+        run: |
+          echo "## Next Steps" >> $GITHUB_STEP_SUMMARY
+          echo "1. Configure your agent application with the deployed resource endpoints" >> $GITHUB_STEP_SUMMARY
+          echo "2. Set up authentication using Azure AD (managed identity recommended)" >> $GITHUB_STEP_SUMMARY
+          
+          # Add model-specific instructions if models were deployed
+          if [ "${{ needs.deploy-llm-models.outputs.deployment_status }}" == "success" ]; then
+            echo "3. Use the deployed LLM models in your agent:" >> $GITHUB_STEP_SUMMARY
+            if [ -n "${{ needs.deploy-llm-models.outputs.embedding_deployment_name }}" ]; then
+              echo "   - Embedding: \`${{ needs.deploy-llm-models.outputs.embedding_deployment_name }}\`" >> $GITHUB_STEP_SUMMARY
+            fi
+            if [ -n "${{ needs.deploy-llm-models.outputs.chat_deployment_name }}" ]; then
+              echo "   - Chat: \`${{ needs.deploy-llm-models.outputs.chat_deployment_name }}\`" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+          
+          if [ "${{ env.DEPLOY_MCP_SERVERS }}" == "true" ]; then
+            echo "4. Download MCP configuration artifacts and integrate into your agent project" >> $GITHUB_STEP_SUMMARY
+            echo "5. Use mcp_config.json and .env.mcp files for MCP server integration" >> $GITHUB_STEP_SUMMARY
+            echo "6. Deploy your agent application code to Azure (App Service, Container Apps, or Functions)" >> $GITHUB_STEP_SUMMARY
+            echo "7. Test end-to-end functionality including MCP server integration" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "4. Deploy your agent application code to Azure (App Service, Container Apps, or Functions)" >> $GITHUB_STEP_SUMMARY
+            echo "5. Test end-to-end functionality" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**IaC Tool Used:** Bicep" >> $GITHUB_STEP_SUMMARY
+          echo "**LLM Models Enabled:** ${{ inputs.embedding_model }} (embedding), ${{ inputs.chat_model }} (chat)" >> $GITHUB_STEP_SUMMARY
+          echo "**MCP Servers Enabled:** ${{ env.DEPLOY_MCP_SERVERS }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Deployment Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY

@@ -1,0 +1,198 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "6332458241545754879"
+    }
+  },
+  "parameters": {
+    "aiFoundryPrincipalId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. AI Foundry system-assigned managed identity principal ID (account-level identity)."
+      }
+    },
+    "aiFoundryProjectPrincipalId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. AI Foundry project system-assigned managed identity principal ID. Required for agent creation in the Foundry portal."
+      }
+    },
+    "aiSearchResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Phase 1 Azure AI Search resource ID."
+      }
+    },
+    "storageAccountResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Phase 1 main storage account resource ID for Storage Blob Data Contributor role assignment."
+      }
+    },
+    "keyVaultResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Key Vault resource ID for AI Foundry account identity Key Vault Contributor role."
+      }
+    },
+    "cosmosDbResourceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Main Cosmos DB account resource ID. When provided, assigns data plane roles to project identity."
+      }
+    },
+    "deployRbac": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Optional. Flag to control RBAC deployment. Default is true."
+      }
+    }
+  },
+  "variables": {
+    "cosmosDbName": "[if(not(empty(parameters('cosmosDbResourceId'))), last(split(parameters('cosmosDbResourceId'), '/')), '')]"
+  },
+  "resources": [
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryPrincipalId')))), not(empty(parameters('keyVaultResourceId'))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', last(split(parameters('keyVaultResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'), resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7')]",
+        "principalId": "[parameters('aiFoundryPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry account identity permissions to write secrets to Key Vault (required for Tracing configuration)."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryPrincipalId')))), not(empty(parameters('keyVaultResourceId'))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', last(split(parameters('keyVaultResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'f25e0fa2-a7c8-4377-a976-54943a77a395'), resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'f25e0fa2-a7c8-4377-a976-54943a77a395')]",
+        "principalId": "[parameters('aiFoundryPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry account identity Key Vault Contributor for management plane access (accessPolicies/write required by Cognitive Services RP for App Insights connection)."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(parameters('keyVaultResourceId'))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', last(split(parameters('keyVaultResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'), resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7')]",
+        "principalId": "[parameters('aiFoundryProjectPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry project identity permissions to store secrets in Key Vault (required for Tracing/App Insights configuration)."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Search/searchServices/{0}', last(split(parameters('aiSearchResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0'), resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0')]",
+        "principalId": "[parameters('aiFoundryProjectPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry project identity permissions to administer the Azure AI Search service configuration."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Search/searchServices/{0}', last(split(parameters('aiSearchResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '1407120a-92aa-4202-b7e9-c0e197c71c8f'), resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '1407120a-92aa-4202-b7e9-c0e197c71c8f')]",
+        "principalId": "[parameters('aiFoundryProjectPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry project identity read access to search indexes and index data in Azure AI Search."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(parameters('storageAccountResourceId'))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Storage/storageAccounts/{0}', last(split(parameters('storageAccountResourceId'), '/')))]",
+      "name": "[guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'), resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+        "principalId": "[parameters('aiFoundryProjectPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry project identity blob storage access for file operations."
+      }
+    },
+    {
+      "condition": "[and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(variables('cosmosDbName'))))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.DocumentDB/databaseAccounts/{0}', variables('cosmosDbName'))]",
+      "name": "[guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '230815da-be43-4aae-9cb4-875f7bd000aa'), resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosDbName')))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '230815da-be43-4aae-9cb4-875f7bd000aa')]",
+        "principalId": "[parameters('aiFoundryProjectPrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Grants AI Foundry project identity control plane permissions for Cosmos DB operations."
+      }
+    }
+  ],
+  "outputs": {
+    "accountKeyVaultSecretsOfficerRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Key Vault Secrets Officer role assignment ID for account identity (if deployed)."
+      },
+      "value": "[if(and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryPrincipalId')))), not(empty(parameters('keyVaultResourceId')))), extensionResourceId(resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'), resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))))), '')]"
+    },
+    "projectKeyVaultSecretsOfficerRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Key Vault Secrets Officer role assignment ID for project identity (if deployed)."
+      },
+      "value": "[if(and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(parameters('keyVaultResourceId')))), extensionResourceId(resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'), resourceId('Microsoft.KeyVault/vaults', last(split(parameters('keyVaultResourceId'), '/'))))), '')]"
+    },
+    "projectSearchServiceContributorRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Search Service Contributor role assignment ID for project identity (if deployed)."
+      },
+      "value": "[if(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), extensionResourceId(resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0'), resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))), '')]"
+    },
+    "projectSearchIndexDataReaderRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Search Index Data Reader role assignment ID for project identity (if deployed)."
+      },
+      "value": "[if(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), extensionResourceId(resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '1407120a-92aa-4202-b7e9-c0e197c71c8f'), resourceId('Microsoft.Search/searchServices', last(split(parameters('aiSearchResourceId'), '/'))))), '')]"
+    },
+    "projectStorageBlobDataContributorRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Storage Blob Data Contributor role assignment ID for project identity (if deployed)."
+      },
+      "value": "[if(and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(parameters('storageAccountResourceId')))), extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'), resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))))), '')]"
+    },
+    "projectCosmosDbOperatorRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Cosmos DB Operator role assignment ID for project identity (if deployed)."
+      },
+      "value": "[if(and(and(parameters('deployRbac'), not(empty(parameters('aiFoundryProjectPrincipalId')))), not(empty(variables('cosmosDbName')))), extensionResourceId(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosDbName')), 'Microsoft.Authorization/roleAssignments', guid(parameters('aiFoundryProjectPrincipalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '230815da-be43-4aae-9cb4-875f7bd000aa'), resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosDbName')))), '')]"
+    }
+  }
+}

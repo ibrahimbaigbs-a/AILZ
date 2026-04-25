@@ -1,0 +1,44 @@
+{
+  "name": "customer-support-v1",
+  "version": "1.0",
+  "created": "2025-12-01",
+  "author": "DevOps Team",
+  "description": "Customer support queries for password resets, billing, and hours",
+  "queries": [
+    {
+      "id": "q1",
+      "query": "How do I reset my password?",
+      "expected": "Click 'Forgot Password' on the login page, enter your email, and follow the link sent to your inbox.",
+      "category": "support",
+      "difficulty": "easy"
+    },
+    {
+      "id": "q2",
+      "query": "What are your business hours?",
+      "expected": "We are open Monday through Friday, 9:00 AM to 5:00 PM EST.",
+      "category": "info",
+      "difficulty": "easy"
+    },
+    {
+      "id": "q3",
+      "query": "How do I dispute a charge on my bill?",
+      "expected": "Contact our billing department at billing@company.com or call 1-800-555-0100. Include your account number and the charge date.",
+      "category": "billing",
+      "difficulty": "medium"
+    },
+    {
+      "id": "q4",
+      "query": "Can I upgrade my plan?",
+      "expected": "Yes, you can upgrade your plan anytime by logging into your account and selecting 'Upgrade Plan' from the settings menu.",
+      "category": "billing",
+      "difficulty": "easy"
+    },
+    {
+      "id": "q5",
+      "query": "My account is locked, what should I do?",
+      "expected": "Your account may be locked due to multiple failed login attempts. Wait 30 minutes or contact support to unlock it immediately.",
+      "category": "support",
+      "difficulty": "medium"
+    }
+  ]
+}

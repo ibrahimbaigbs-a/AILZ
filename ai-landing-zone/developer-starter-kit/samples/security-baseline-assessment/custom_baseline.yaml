@@ -1,0 +1,273 @@
+baseline:
+  name: "AI Landing Zone Security Baseline v1.0"
+  version: "1.0"
+  description: "Security baseline for AI Landing Zone deployments"
+  last_updated: "2025-12-01"
+
+# Critical checks that will fail deployment if not met
+critical_checks:
+  - id: "AILZ-001"
+    name: "Private Endpoints Required"
+    description: "All Azure AI services must use private endpoints"
+    resource_types:
+      - "Microsoft.CognitiveServices/accounts"
+      - "Microsoft.Search/searchServices"
+    validation: "properties.publicNetworkAccess == 'Disabled'"
+    remediation: |
+      Configure private endpoint for Azure AI Foundry:
+      1. Navigate to resource in Azure Portal
+      2. Select 'Networking' > 'Private endpoint connections'
+      3. Click '+ Private endpoint'
+      4. Configure endpoint in AI Landing Zone VNet
+      5. Update DNS settings to resolve to private IP
+    cis_benchmark: "6.5"
+    
+  - id: "AILZ-002"
+    name: "Managed Identity Authentication Required"
+    description: "Resources must use managed identity, no API keys or connection strings"
+    resource_types:
+      - "Microsoft.Storage/storageAccounts"
+      - "Microsoft.KeyVault/vaults"
+    validation: "properties.allowSharedKeyAccess == false"
+    remediation: |
+      Disable shared key access and configure managed identity RBAC:
+      
+      Azure Storage Account:
+      az storage account update \
+        --name <storage-account> \
+        --resource-group <rg> \
+        --allow-shared-key-access false
+      
+      Then grant managed identity access:
+      az role assignment create \
+        --assignee <managed-identity-id> \
+        --role "Storage Blob Data Contributor" \
+        --scope /subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.Storage/storageAccounts/<storage>
+    cis_benchmark: "1.23"
+    
+  - id: "AILZ-003"
+    name: "TLS 1.2+ Required"
+    description: "All services must enforce TLS 1.2 or higher"
+    resource_types:
+      - "Microsoft.Storage/storageAccounts"
+      - "Microsoft.KeyVault/vaults"
+      - "Microsoft.Web/sites"
+    validation: "properties.minimumTlsVersion >= '1.2'"
+    remediation: |
+      Update minimum TLS version:
+      az storage account update \
+        --name <storage-account> \
+        --resource-group <rg> \
+        --min-tls-version TLS1_2
+    cis_benchmark: "9.4"
+    
+  - id: "AILZ-004"
+    name: "Diagnostic Logging Required for Key Vault"
+    description: "Key Vault must send diagnostic logs to Log Analytics"
+    resource_types:
+      - "Microsoft.KeyVault/vaults"
+    validation: "diagnosticSettings exists and enabled"
+    remediation: |
+      Enable Key Vault diagnostic logging:
+      az monitor diagnostic-settings create \
+        --name KeyVaultDiagnostics \
+        --resource <key-vault-id> \
+        --workspace <log-analytics-id> \
+        --logs '[{"category":"AuditEvent","enabled":true}]'
+    cis_benchmark: "8.5"
+
+# High severity checks that should be addressed but won't block deployment
+high_checks:
+  - id: "AILZ-005"
+    name: "Soft Delete Protection Required"
+    description: "Key Vault and Storage must have soft delete enabled"
+    resource_types:
+      - "Microsoft.KeyVault/vaults"
+      - "Microsoft.Storage/storageAccounts"
+    validation: "properties.enableSoftDelete == true"
+    remediation: |
+      Enable soft delete with 90 day retention:
+      
+      Key Vault:
+      az keyvault update \
+        --name <vault-name> \
+        --enable-soft-delete true \
+        --retention-days 90
+      
+      Storage Account (blob soft delete):
+      az storage account blob-service-properties update \
+        --account-name <storage-account> \
+        --enable-delete-retention true \
+        --delete-retention-days 90
+    cis_benchmark: "8.4"
+    
+  - id: "AILZ-006"
+    name: "Purge Protection for Key Vault"
+    description: "Key Vault should have purge protection enabled in production"
+    resource_types:
+      - "Microsoft.KeyVault/vaults"
+    validation: "properties.enablePurgeProtection == true"
+    remediation: |
+      Enable purge protection (cannot be disabled once enabled):
+      az keyvault update \
+        --name <vault-name> \
+        --enable-purge-protection true
+    cis_benchmark: "8.4"
+    
+  - id: "AILZ-007"
+    name: "Network Restrictions for Storage"
+    description: "Storage accounts should restrict network access to specific VNets"
+    resource_types:
+      - "Microsoft.Storage/storageAccounts"
+    validation: "properties.networkAcls.defaultAction == 'Deny'"
+    remediation: |
+      Configure network restrictions:
+      az storage account update \
+        --name <storage-account> \
+        --resource-group <rg> \
+        --default-action Deny
+      
+      Add VNet rule:
+      az storage account network-rule add \
+        --account-name <storage-account> \
+        --resource-group <rg> \
+        --vnet-name <vnet> \
+        --subnet <subnet>
+    cis_benchmark: "3.7"
+    
+  - id: "AILZ-008"
+    name: "Microsoft Defender for Storage"
+    description: "Enable Defender for Storage for threat detection"
+    resource_types:
+      - "Microsoft.Storage/storageAccounts"
+    validation: "Microsoft Defender enabled at subscription level"
+    remediation: |
+      Enable Defender for Storage:
+      az security pricing create \
+        --name StorageAccounts \
+        --tier Standard
+    cis_benchmark: "N/A"
+
+# Medium severity checks for best practices
+medium_checks:
+  - id: "AILZ-009"
+    name: "Resource Locks on Production Resources"
+    description: "Production resources should have delete locks"
+    resource_types: ["*"]
+    validation: "locks exists with level == 'CanNotDelete'"
+    remediation: |
+      Add resource lock:
+      az lock create \
+        --name DeleteLock \
+        --lock-type CanNotDelete \
+        --resource-group <rg> \
+        --resource <resource-name> \
+        --resource-type <resource-type>
+    cis_benchmark: "N/A"
+    
+  - id: "AILZ-010"
+    name: "Azure Policy Compliance"
+    description: "Resources should be compliant with assigned Azure Policies"
+    resource_types: ["*"]
+    validation: "Azure Policy compliance state == 'Compliant'"
+    remediation: |
+      Review non-compliant policies in Azure Portal:
+      1. Navigate to Azure Policy
+      2. Review compliance status
+      3. Remediate non-compliant resources
+    cis_benchmark: "1.22"
+    
+  - id: "AILZ-011"
+    name: "Diagnostic Settings for All Resources"
+    description: "All resources should send logs to Log Analytics"
+    resource_types:
+      - "Microsoft.Storage/storageAccounts"
+      - "Microsoft.CognitiveServices/accounts"
+      - "Microsoft.Search/searchServices"
+      - "Microsoft.DocumentDB/databaseAccounts"
+    validation: "diagnosticSettings exists and enabled"
+    remediation: |
+      Enable diagnostic settings for resource type
+    cis_benchmark: "5.1.1"
+
+# Compliance framework mappings
+compliance_mappings:
+  GDPR:
+    - check_id: "AILZ-001"
+      article: "Article 32 - Security of Processing"
+      requirement: "Implement appropriate technical measures to ensure security"
+    - check_id: "AILZ-002"
+      article: "Article 25 - Data Protection by Design"
+      requirement: "Implement appropriate technical and organisational measures"
+    - check_id: "AILZ-003"
+      article: "Article 32 - Security of Processing"
+      requirement: "Encryption of personal data"
+    - check_id: "AILZ-004"
+      article: "Article 30 - Records of Processing Activities"
+      requirement: "Maintain records of processing activities"
+  
+  HIPAA:
+    - check_id: "AILZ-001"
+      section: "§164.312(e) - Transmission Security"
+      requirement: "Implement technical security measures to guard against unauthorized access"
+    - check_id: "AILZ-003"
+      section: "§164.312(e)(1) - Transmission Security"
+      requirement: "Implement technical security measures to guard against unauthorized access to ePHI"
+    - check_id: "AILZ-004"
+      section: "§164.312(b) - Audit Controls"
+      requirement: "Implement hardware, software, and/or procedural mechanisms that record and examine activity"
+    - check_id: "AILZ-005"
+      section: "§164.308(a)(7) - Contingency Plan"
+      requirement: "Establish (and implement as needed) policies and procedures for responding to an emergency"
+  
+  CCPA:
+    - check_id: "AILZ-002"
+      section: "§1798.150 - Security of Personal Information"
+      requirement: "Implement and maintain reasonable security procedures"
+    - check_id: "AILZ-004"
+      section: "§1798.150 - Security of Personal Information"
+      requirement: "Maintain audit logs of personal information access"
+  
+  CIS_Azure_Foundations:
+    - check_id: "AILZ-001"
+      benchmark: "6.5"
+      title: "Ensure Private Endpoints are used to access Storage Accounts"
+    - check_id: "AILZ-002"
+      benchmark: "1.23"
+      title: "Ensure that 'Key Based Authentication' is disabled for Azure AI services"
+    - check_id: "AILZ-003"
+      benchmark: "9.4"
+      title: "Ensure the Minimum TLS version is set to at least TLS 1.2"
+    - check_id: "AILZ-004"
+      benchmark: "8.5"
+      title: "Ensure that logging for Azure Key Vault is 'Enabled'"
+    - check_id: "AILZ-005"
+      benchmark: "8.4"
+      title: "Ensure that 'soft delete' is Enabled for Azure Key Vault"
+    - check_id: "AILZ-007"
+      benchmark: "3.7"
+      title: "Ensure default network access rule for Storage Accounts is set to deny"
+    - check_id: "AILZ-010"
+      benchmark: "1.22"
+      title: "Ensure that Azure Policies are assigned"
+    - check_id: "AILZ-011"
+      benchmark: "5.1.1"
+      title: "Ensure that diagnostic setting is enabled for resources"
+
+# Exemptions for specific scenarios
+exemptions:
+  development:
+    description: "Exemptions for development environments"
+    exempt_checks:
+      - "AILZ-006"  # Purge protection not required in dev
+      - "AILZ-009"  # Resource locks not required in dev
+    
+  testing:
+    description: "Exemptions for testing environments"
+    exempt_checks:
+      - "AILZ-006"  # Purge protection not required in test
+      - "AILZ-009"  # Resource locks not required in test
+    
+  production:
+    description: "No exemptions for production - all checks enforced"
+    exempt_checks: []

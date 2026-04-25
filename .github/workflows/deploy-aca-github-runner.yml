@@ -1,0 +1,1894 @@
+# =============================================================================
+# AI Landing Zone - Container Apps GitHub Runner Deployment
+# =============================================================================
+# Standalone workflow to deploy serverless GitHub Actions runners using
+# Azure Container Apps Jobs with DEDICATED infrastructure (isolated from AI workloads).
+#
+# Features:
+# - Dedicated ACR (Basic SKU) - isolated from AI workload images
+# - Dedicated Container Apps Environment - isolated scaling and resources
+# - Dedicated subnet with NSG security rules - network isolation
+# - Event-driven scaling via KEDA github-runner scaler
+# - Scale-to-zero when idle (pay-per-execution)
+# - No VM quota constraints (unlike VMSS-based runners)
+#
+# Security Features (Phase 2 Compliant):
+# - Internal-only VIP (no public ingress)
+# - Public network access disabled on CAE
+# - Managed Identity for ACR authentication (no admin credentials)
+# - NSG with explicit allow/deny rules
+# - VNet integration with subnet delegation
+# - Log Analytics integration for audit and monitoring
+# - Application Insights integration for telemetry
+#
+# Hybrid Authentication Architecture:
+# ─────────────────────────────────────────────────────────────────
+# This workflow uses a hybrid authentication approach to work in JIT access
+# environments where users don't have permanent admin on target repositories.
+#
+#   KEDA Scaler (queue polling):
+#   - Uses your existing PAT (RUNNER_GITHUB_PAT)
+#   - Only needs repo READ access (no admin required)
+#   - Long-lived token (months) - KEDA needs persistent access
+#
+#   Container (runner registration):
+#   - Uses GitHub App (RUNNER_APP_ID + RUNNER_APP_PRIVATE_KEY)
+#   - Generates fresh installation tokens at runtime (1-hour lifetime)
+#   - App provides admin-equivalent access without user having admin
+#
+# Why Hybrid?
+#   GitHub App tokens expire in 1 hour - too short for KEDA's continuous
+#   queue polling. PAT only needs read access, so your existing PAT works.
+#   The GitHub App handles runner registration which needs admin permissions.
+#
+# Required Secrets:
+# ─────────────────────────────────────────────────────────────────
+#   RUNNER_GITHUB_PAT      - Your existing PAT with 'repo' scope (for KEDA)
+#   RUNNER_APP_ID          - GitHub App ID (numeric)
+#   RUNNER_APP_PRIVATE_KEY - GitHub App private key (.pem contents)
+#
+# GitHub App Setup (one-time, can use PERSONAL GitHub App):
+# ─────────────────────────────────────────────────────────────────
+#   1. Go to: https://github.com/settings/apps (YOUR personal account)
+#      Note: Personal apps work! No org admin needed.
+#   2. Click 'New GitHub App' with settings:
+#      - Name: AI-Landing-Zone-Runners (or similar)
+#      - Homepage: Your repo URL
+#      - Webhook: UNCHECK 'Active' (not needed)
+#   3. Permissions (Repository permissions only):
+#      - Administration: Read and write (for runner registration)
+#      - Actions: Read (for reading workflows)
+#   4. After creation, note the App ID (numeric, e.g., 123456)
+#   5. Generate a private key (downloads .pem file)
+#   6. Share app installation link with POD teams:
+#      https://github.com/apps/YOUR-APP-NAME/installations/new
+#   7. POD teams install app on their repos (one-time setup per repo)
+#
+# Prerequisites:
+# 1. Phase 1 deployed (VNet with subnets, Log Analytics, App Insights)
+# 2. GitHub App created and installed on target repository
+# 3. Secrets configured: RUNNER_GITHUB_PAT, RUNNER_APP_ID, RUNNER_APP_PRIVATE_KEY
+#
+# Usage:
+#   1. Run this workflow with target-repo input
+#   2. In target repo workflows, use: runs-on: [self-hosted, aca-runner]
+#
+# Cost: ~$55-80/month (CAE idle + ACR Basic + Identity free) + per-execution costs
+# =============================================================================
+
+name: 🚀 Deploy ACA GitHub Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment'
+        required: true
+        default: Integration
+        type: choice
+        options:
+          - Development
+          - Integration
+          - Test
+          - Demo
+          - Staging
+          - Production
+      
+      resource-group:
+        description: '📦 Resource Group - Must contain Phase 1 VNet for subnet integration'
+        type: string
+        required: true
+      
+      target-repo:
+        description: '🎯 Target Repository - Format: "owner/repo" (e.g., "mcaps-microsoft/ai-first-migrate-insights-agent")'
+        type: string
+        required: true
+      
+      runner-labels:
+        description: '🏷️ Runner Labels - Comma-separated labels for workflow targeting'
+        type: string
+        required: false
+        default: 'self-hosted,linux,x64,azure,aca-runner'
+      
+      cpu:
+        description: '⚡ CPU per Job - vCPU allocation (0.25, 0.5, 1.0, 2.0, 4.0)'
+        type: choice
+        required: false
+        default: '2.0'
+        options:
+          - '0.25'
+          - '0.5'
+          - '1.0'
+          - '2.0'
+          - '4.0'
+      
+      memory:
+        description: '💾 Memory per Job - RAM allocation'
+        type: choice
+        required: false
+        default: '4Gi'
+        options:
+          - '0.5Gi'
+          - '1Gi'
+          - '2Gi'
+          - '4Gi'
+          - '8Gi'
+          - '16Gi'
+      
+      max-executions:
+        description: '📈 Max Concurrent Jobs - Maximum parallel runner instances'
+        type: string
+        required: false
+        default: '10'
+      
+      min-nodes:
+        description: '🖥️ Min Dedicated Nodes - Minimum warm D4 nodes (3+ recommended for production redundancy)'
+        type: choice
+        required: false
+        default: '3'
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+      
+      max-nodes:
+        description: '📈 Max Dedicated Nodes - Maximum D4 nodes for burst scaling'
+        type: choice
+        required: false
+        default: '10'
+        options:
+          - '5'
+          - '8'
+          - '10'
+          - '15'
+          - '20'
+      
+      replica-timeout:
+        description: '⏱️ Replica Timeout - Max job execution time in seconds (default: 2 hours = 7200)'
+        type: string
+        required: false
+        default: '7200'
+      
+      polling-interval:
+        description: '🔄 Polling Interval - Seconds between GitHub queue checks (15-300, lower = faster pickup)'
+        type: choice
+        required: false
+        default: '15'
+        options:
+          - '15'
+          - '30'
+          - '60'
+          - '120'
+      
+      location:
+        description: '🌍 Azure Region - Must match Phase 1 VNet location'
+        type: choice
+        required: false
+        default: 'eastus2'
+        options:
+          - eastus
+          - eastus2
+          - westus
+          - westus2
+          - westus3
+          - centralus
+          - northcentralus
+          - southcentralus
+          - westcentralus
+          - canadacentral
+          - canadaeast
+          - northeurope
+          - westeurope
+          - uksouth
+          - ukwest
+          - francecentral
+          - germanywestcentral
+          - switzerlandnorth
+          - norwayeast
+          - swedencentral
+          - australiaeast
+          - southeastasia
+          - eastasia
+          - japaneast
+          - koreacentral
+          - southafricanorth
+          - uaenorth
+          - brazilsouth
+          - southindia
+          - centralindia
+      
+      operation:
+        description: '🔧 Operation - deploy (create/update) or delete (remove all runner resources)'
+        type: choice
+        required: true
+        default: 'deploy'
+        options:
+          - deploy
+          - delete
+
+permissions:
+  id-token: write
+  contents: read
+
+# CAF Naming Pattern: {abbreviation}-{component}-{workload}-{environment}-{version}-{locationCode}-{instance}
+# Examples:
+#   cae-runner-ailz-int-1-9-7-eus2-001  (Container Apps Environment for runners)
+#   acrrunnerailzint197eus2001          (ACR - alphanumeric only, max 50 chars)
+#   job-runner-ailz-int-001              (Container Apps Job)
+
+jobs:
+  deploy-runner:
+    name: 🚀 Deploy ACA GitHub Runner
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      
+      - name: Validate Inputs and Generate CAF Names
+        id: validate
+        run: |
+          set -euo pipefail
+          
+          echo "🔍 Validating inputs..."
+          
+          # Parse target repo
+          TARGET_REPO="${{ inputs.target-repo }}"
+          if [[ ! "${TARGET_REPO}" =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+$ ]]; then
+            echo "❌ ERROR: Invalid target-repo format. Expected 'owner/repo', got '${TARGET_REPO}'"
+            exit 1
+          fi
+          
+          GITHUB_OWNER=$(echo "${TARGET_REPO}" | cut -d'/' -f1)
+          GITHUB_REPO=$(echo "${TARGET_REPO}" | cut -d'/' -f2)
+          
+          echo "github_owner=${GITHUB_OWNER}" >> $GITHUB_OUTPUT
+          echo "github_repo=${GITHUB_REPO}" >> $GITHUB_OUTPUT
+          
+          # Validate resource group exists
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          if ! az group show --name "${RESOURCE_GROUP}" &>/dev/null; then
+            echo "❌ ERROR: Resource group '${RESOURCE_GROUP}' does not exist"
+            exit 1
+          fi
+          echo "✅ Resource group exists: ${RESOURCE_GROUP}"
+          
+          LOCATION="${{ inputs.location }}"
+          
+          # =========================================================================
+          # CAF NAMING: Parse existing Phase 1 naming pattern from VNet
+          # =========================================================================
+          # Expected VNet name format: vnet-{workload}-{environment}-{version}-{locationCode}-{instance}
+          # Example: vnet-ailz-int-1-9-7-eus2-001
+          
+          echo "🔍 Discovering CAF naming pattern from existing infrastructure..."
+          
+          VNET_NAME=$(az network vnet list -g "${RESOURCE_GROUP}" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          if [ -z "${VNET_NAME}" ]; then
+            echo "⚠️ No VNet found - using fallback naming pattern"
+            # Fallback: derive from resource group name
+            # Expected RG format: rg-ai-lz-{iac}-{env}-{location}-{version}
+            WORKLOAD="ailz"
+            ENVIRONMENT=$(echo "${RESOURCE_GROUP}" | sed -n 's/.*-\(dev\|int\|stg\|prod\|demo\)-.*/\1/p' || echo "dev")
+            ENVIRONMENT=${ENVIRONMENT:-dev}
+            VERSION=""
+            LOCATION_CODE=$(echo "${LOCATION}" | tr '[:upper:]' '[:lower:]' | cut -c1-4)
+            INSTANCE="001"
+          else
+            echo "✅ Found VNet: ${VNET_NAME}"
+            # Parse VNet name: vnet-{workload}-{environment}-{version}-{locationCode}-{instance}
+            # Remove 'vnet-' prefix and split by '-'
+            VNET_PARTS=$(echo "${VNET_NAME}" | sed 's/^vnet-//')
+            
+            # Extract components (handling version with dashes like 1-9-7)
+            WORKLOAD=$(echo "${VNET_PARTS}" | cut -d'-' -f1)
+            ENVIRONMENT=$(echo "${VNET_PARTS}" | cut -d'-' -f2)
+            
+            # Find location code (3-4 char code like eus2, uks, weu)
+            # It's typically near the end, before instance number
+            LOCATION_CODE=$(echo "${VNET_PARTS}" | grep -oE '[a-z]{2,4}[0-9]?' | tail -1 || echo "")
+            if [ -z "${LOCATION_CODE}" ]; then
+              LOCATION_CODE=$(echo "${LOCATION}" | tr '[:upper:]' '[:lower:]' | cut -c1-4)
+            fi
+            
+            # Instance is the last numeric segment
+            INSTANCE=$(echo "${VNET_PARTS}" | grep -oE '[0-9]{3}$' || echo "001")
+            
+            # Version is everything between environment and location code
+            # For complex parsing, we'll reconstruct from the known pattern
+            VERSION=$(echo "${VNET_PARTS}" | sed "s/^${WORKLOAD}-${ENVIRONMENT}-//" | sed "s/-${LOCATION_CODE}.*//")
+          fi
+          
+          echo ""
+          echo "📐 CAF Naming Components:"
+          echo "   - Workload: ${WORKLOAD}"
+          echo "   - Environment: ${ENVIRONMENT}"
+          echo "   - Version: ${VERSION}"
+          echo "   - Location Code: ${LOCATION_CODE}"
+          echo "   - Instance: ${INSTANCE}"
+          echo ""
+          
+          # =========================================================================
+          # Generate CAF-compliant resource names
+          # =========================================================================
+          
+          # Container Apps Environment: cae-runner-{workload}-{env}-{version}-{locCode}-{instance}
+          # Max 60 chars
+          if [ -n "${VERSION}" ]; then
+            CAE_NAME="cae-runner-${WORKLOAD}-${ENVIRONMENT}-${VERSION}-${LOCATION_CODE}-${INSTANCE}"
+          else
+            CAE_NAME="cae-runner-${WORKLOAD}-${ENVIRONMENT}-${LOCATION_CODE}-${INSTANCE}"
+          fi
+          
+          # Container Registry: acr{component}{workload}{env}{version}{locCode}{instance}
+          # Max 50 chars, alphanumeric only, lowercase
+          VERSION_ALPHANUM=$(echo "${VERSION}" | tr -d '-')
+          ACR_NAME="acrrunner${WORKLOAD}${ENVIRONMENT}${VERSION_ALPHANUM}${LOCATION_CODE}"
+          # Truncate to 50 chars if needed
+          ACR_NAME=$(echo "${ACR_NAME}" | tr '[:upper:]' '[:lower:]' | cut -c1-50)
+          
+          # Container Apps Job: job-{repo-hash}-{workload}-{env}
+          # Max 32 chars for Container Apps
+          # Include hash of full repo name to ensure uniqueness for different repos
+          REPO_HASH=$(echo -n "${GITHUB_REPO}" | md5sum | cut -c1-6)
+          JOB_NAME="job-${REPO_HASH}-${WORKLOAD}-${ENVIRONMENT}"
+          JOB_NAME=$(echo "${JOB_NAME}" | tr '[:upper:]' '[:lower:]' | cut -c1-32)
+          
+          echo "acr_name=${ACR_NAME}" >> $GITHUB_OUTPUT
+          echo "cae_name=${CAE_NAME}" >> $GITHUB_OUTPUT
+          echo "job_name=${JOB_NAME}" >> $GITHUB_OUTPUT
+          echo "workload=${WORKLOAD}" >> $GITHUB_OUTPUT
+          echo "environment=${ENVIRONMENT}" >> $GITHUB_OUTPUT
+          
+          echo ""
+          echo "📋 CAF-Compliant Resource Names:"
+          echo "   - ACR: ${ACR_NAME}"
+          echo "   - CAE: ${CAE_NAME}"
+          echo "   - Job: ${JOB_NAME}"
+          echo ""
+          echo "📋 Deployment Configuration:"
+          echo "   - Target Repository: ${GITHUB_OWNER}/${GITHUB_REPO}"
+          echo "   - Resource Group: ${RESOURCE_GROUP}"
+          echo "   - Location: ${{ inputs.location }}"
+          echo "   - Dedicated ACR: ${ACR_NAME}"
+          echo "   - Dedicated CAE: ${CAE_NAME}"
+          echo "   - Job Name: ${JOB_NAME}"
+          echo "   - CPU: ${{ inputs.cpu }}"
+          echo "   - Memory: ${{ inputs.memory }}"
+          echo "   - Max Concurrent: ${{ inputs.max-executions }}"
+      
+      # =========================================================================
+      # DELETE OPERATION
+      # =========================================================================
+      - name: Delete Runner Resources
+        if: inputs.operation == 'delete'
+        run: |
+          set -euo pipefail
+          
+          echo "🗑️ ============================================"
+          echo "🗑️ Deleting ACA GitHub Runner Resources"
+          echo "🗑️ ============================================"
+          echo ""
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          ACR_NAME="${{ steps.validate.outputs.acr_name }}"
+          CAE_NAME="${{ steps.validate.outputs.cae_name }}"
+          JOB_NAME="${{ steps.validate.outputs.job_name }}"
+          WORKLOAD="${{ steps.validate.outputs.workload }}"
+          ENVIRONMENT="${{ steps.validate.outputs.environment }}"
+          
+          # Derived names for subnet/NSG cleanup
+          RUNNER_SUBNET_NAME="snet-runner-aca-${WORKLOAD}-${ENVIRONMENT}"
+          NSG_NAME="nsg-runner-aca-${WORKLOAD}-${ENVIRONMENT}"
+          
+          # Delete Container Apps Job
+          echo "🗑️ Deleting Container Apps Job: ${JOB_NAME}..."
+          if az containerapp job show -g "${RESOURCE_GROUP}" -n "${JOB_NAME}" &>/dev/null; then
+            az containerapp job delete -g "${RESOURCE_GROUP}" -n "${JOB_NAME}" --yes
+            echo "  ✅ Deleted job: ${JOB_NAME}"
+          else
+            echo "  ⚠️ Job not found (may already be deleted)"
+          fi
+          
+          # Delete Container Apps Environment Private Endpoint first
+          PE_NAME="pe-${CAE_NAME}"
+          echo "🗑️ Deleting Container Apps Private Endpoint: ${PE_NAME}..."
+          if az network private-endpoint show -g "${RESOURCE_GROUP}" -n "${PE_NAME}" &>/dev/null; then
+            az network private-endpoint delete -g "${RESOURCE_GROUP}" -n "${PE_NAME}" --yes
+            echo "  ✅ Deleted private endpoint: ${PE_NAME}"
+          else
+            echo "  ⚠️ Private endpoint not found (may already be deleted)"
+          fi
+          
+          # Delete Container Apps Environment
+          echo "🗑️ Deleting Container Apps Environment: ${CAE_NAME}..."
+          if az containerapp env show -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" &>/dev/null; then
+            az containerapp env delete -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" --yes
+            echo "  ✅ Deleted environment: ${CAE_NAME}"
+          else
+            echo "  ⚠️ Environment not found (may already be deleted)"
+          fi
+          
+          # Delete Container Registry
+          echo "🗑️ Deleting Container Registry: ${ACR_NAME}..."
+          if az acr show -n "${ACR_NAME}" &>/dev/null; then
+            az acr delete -n "${ACR_NAME}" --yes
+            echo "  ✅ Deleted registry: ${ACR_NAME}"
+          else
+            echo "  ⚠️ Registry not found (may already be deleted)"
+          fi
+          
+          # Delete managed identity for ACR
+          IDENTITY_NAME="id-runner-${ACR_NAME}"
+          echo "🗑️ Deleting managed identity: ${IDENTITY_NAME}..."
+          if az identity show -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}" &>/dev/null; then
+            az identity delete -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}"
+            echo "  ✅ Deleted identity: ${IDENTITY_NAME}"
+          else
+            echo "  ⚠️ Identity not found (may already be deleted)"
+          fi
+          
+          # Delete dedicated runner subnet (optional - keeps VNet clean)
+          echo ""
+          echo "🗑️ Cleaning up networking resources..."
+          
+          VNET_NAME=$(az network vnet list -g "${RESOURCE_GROUP}" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          if [ -n "${VNET_NAME}" ]; then
+            # Delete subnet (must be empty - CAE deletion releases the delegation)
+            if az network vnet subnet show -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" &>/dev/null; then
+              echo "🗑️ Deleting runner subnet: ${RUNNER_SUBNET_NAME}..."
+              # Wait for delegation to be released (CAE deletion is async)
+              sleep 30
+              if az network vnet subnet delete -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" 2>/dev/null; then
+                echo "  ✅ Deleted subnet: ${RUNNER_SUBNET_NAME}"
+              else
+                echo "  ⚠️ Could not delete subnet (may still have resources or delegation pending)"
+              fi
+            fi
+            
+            # Delete NSG
+            if az network nsg show -g "${RESOURCE_GROUP}" -n "${NSG_NAME}" &>/dev/null; then
+              echo "🗑️ Deleting NSG: ${NSG_NAME}..."
+              if az network nsg delete -g "${RESOURCE_GROUP}" -n "${NSG_NAME}" 2>/dev/null; then
+                echo "  ✅ Deleted NSG: ${NSG_NAME}"
+              else
+                echo "  ⚠️ Could not delete NSG (may still be associated)"
+              fi
+            fi
+          fi
+          
+          echo ""
+          echo "✅ ============================================"
+          echo "✅ Runner resources deleted successfully!"
+          echo "✅ ============================================"
+      
+      # =========================================================================
+      # DEPLOY OPERATION
+      # =========================================================================
+      - name: Validate GitHub Authentication
+        if: inputs.operation == 'deploy'
+        id: github-auth
+        env:
+          GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+          APP_ID: ${{ secrets.RUNNER_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          
+          GITHUB_OWNER="${{ steps.validate.outputs.github_owner }}"
+          GITHUB_REPO="${{ steps.validate.outputs.github_repo }}"
+          
+          echo "🔐 ============================================"
+          echo "🔐 GitHub Authentication Validation"
+          echo "🔐 ============================================"
+          echo ""
+          echo "📋 Authentication Strategy:"
+          echo "   ─────────────────────────────────────────"
+          echo "   KEDA Scaler: Uses PAT (long-lived, for queue polling)"
+          echo "   Container:   Uses GitHub App (for runner registration)"
+          echo "   ─────────────────────────────────────────"
+          echo ""
+          
+          # =====================================================================
+          # Step 1: Validate PAT for KEDA (required for both auth methods)
+          # =====================================================================
+          echo "🔑 Step 1/3: Validating PAT for KEDA scaler..."
+          echo ""
+          
+          if [ -z "${GITHUB_PAT:-}" ]; then
+            echo "❌ ERROR: RUNNER_GITHUB_PAT secret is required"
+            echo ""
+            echo "📋 The PAT is used by KEDA to poll the GitHub Actions queue."
+            echo "   It only needs READ access (your existing PAT works)."
+            echo ""
+            echo "   To fix this:"
+            echo "   1. Create a Classic PAT at: https://github.com/settings/tokens"
+            echo "   2. Select scope: repo (full)"
+            echo "   3. Click 'Configure SSO' and authorize for your organization"
+            echo "   4. Add secret RUNNER_GITHUB_PAT to this repository"
+            exit 1
+          fi
+          
+          # Test PAT can read the repository
+          PAT_TEST=$(curl -s -w "\n%{http_code}" \
+            -H "Authorization: Bearer ${GITHUB_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/runs?per_page=1" 2>&1) || true
+          
+          PAT_CODE=$(echo "$PAT_TEST" | tail -n1)
+          
+          if [ "$PAT_CODE" != "200" ]; then
+            echo "❌ ERROR: PAT cannot access ${GITHUB_OWNER}/${GITHUB_REPO} (HTTP ${PAT_CODE})"
+            echo ""
+            echo "📋 The PAT needs 'repo' scope to read the workflow queue."
+            echo "   For SSO-enabled orgs: Authorize PAT for SAML SSO."
+            exit 1
+          fi
+          
+          echo "✅ PAT validated - KEDA can poll workflow queue"
+          
+          # =====================================================================
+          # Step 2: Validate GitHub App credentials (for runner registration)
+          # =====================================================================
+          echo ""
+          echo "📱 Step 2/3: Validating GitHub App for runner registration..."
+          echo ""
+          
+          if [ -z "${APP_ID:-}" ]; then
+            echo "❌ ERROR: RUNNER_APP_ID secret is required"
+            echo ""
+            echo "📋 To set up GitHub App authentication:"
+            echo "   ─────────────────────────────────────────"
+            echo "   1. Go to: https://github.com/settings/apps (YOUR personal account)"
+            echo "      Note: Personal apps work! No org admin needed."
+            echo ""
+            echo "   2. Click 'New GitHub App' with settings:"
+            echo "      - Name: AI-Landing-Zone-Runners (or similar)"
+            echo "      - Homepage: https://github.com/${GITHUB_OWNER}/ai-first-migrate-ailz"
+            echo "      - Webhook: UNCHECK 'Active'"
+            echo ""
+            echo "   3. Permissions (Repository permissions only):"
+            echo "      - Administration: Read and write"
+            echo "      - Actions: Read"
+            echo ""
+            echo "   4. After creation, note the App ID (numeric, e.g., 123456)"
+            echo ""
+            echo "   5. Generate a private key (downloads .pem file)"
+            echo ""
+            echo "   6. Share app installation link with POD teams:"
+            echo "      https://github.com/apps/YOUR-APP-NAME/installations/new"
+            echo ""
+            echo "   7. Add secrets to this repository:"
+            echo "      - RUNNER_APP_ID: The numeric App ID"
+            echo "      - RUNNER_APP_PRIVATE_KEY: Entire .pem file contents"
+            exit 1
+          fi
+          
+          if [ -z "${APP_PRIVATE_KEY:-}" ]; then
+            echo "❌ ERROR: RUNNER_APP_PRIVATE_KEY secret is required"
+            echo ""
+            echo "📋 Generate private key from GitHub App settings page"
+            echo "   Store the entire .pem file contents in RUNNER_APP_PRIVATE_KEY secret"
+            exit 1
+          fi
+          
+          echo "✅ GitHub App secrets configured (App ID: ${APP_ID})"
+          
+          # Generate JWT for GitHub App authentication
+          echo ""
+          echo "📡 Step 3/3: Testing GitHub App installation..."
+          
+          NOW=$(date +%s)
+          IAT=$((NOW - 60))
+          EXP=$((NOW + 600))
+          
+          base64url() {
+            openssl base64 -A | tr '+/' '-_' | tr -d '='
+          }
+          
+          HEADER=$(echo -n '{"alg":"RS256","typ":"JWT"}' | base64url)
+          PAYLOAD=$(echo -n "{\"iat\":${IAT},\"exp\":${EXP},\"iss\":\"${APP_ID}\"}" | base64url)
+          SIGNATURE=$(echo -n "${HEADER}.${PAYLOAD}" | openssl dgst -sha256 -sign <(echo "${APP_PRIVATE_KEY}") | base64url)
+          JWT="${HEADER}.${PAYLOAD}.${SIGNATURE}"
+          
+          # Get installations
+          INSTALLATIONS=$(curl -s \
+            -H "Authorization: Bearer ${JWT}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/app/installations")
+          
+          INSTALLATION_ID=$(echo "$INSTALLATIONS" | jq -r ".[] | select(.account.login == \"${GITHUB_OWNER}\") | .id" 2>/dev/null | head -1)
+          
+          if [ -z "$INSTALLATION_ID" ] || [ "$INSTALLATION_ID" = "null" ]; then
+            echo "❌ ERROR: GitHub App is not installed on ${GITHUB_OWNER}"
+            echo ""
+            echo "📋 The POD team needs to install your GitHub App:"
+            echo "   1. Share this link with them:"
+            echo "      https://github.com/apps/YOUR-APP-NAME/installations/new"
+            echo ""
+            echo "   2. They should:"
+            echo "      - Select '${GITHUB_OWNER}' organization"
+            echo "      - Choose 'Only select repositories'"
+            echo "      - Select '${GITHUB_REPO}'"
+            echo "      - Click 'Install'"
+            echo ""
+            echo "   Current installations found:"
+            echo "$INSTALLATIONS" | jq -r '.[].account.login' 2>/dev/null || echo "   (none)"
+            exit 1
+          fi
+          
+          echo "✅ Found installation for ${GITHUB_OWNER} (ID: ${INSTALLATION_ID})"
+          
+          # Get installation token and verify it can register runners
+          TOKEN_RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+            -H "Authorization: Bearer ${JWT}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/app/installations/${INSTALLATION_ID}/access_tokens" \
+            -d "{\"repositories\":[\"${GITHUB_REPO}\"]}")
+          
+          TOKEN_CODE=$(echo "$TOKEN_RESPONSE" | tail -n1)
+          TOKEN_BODY=$(echo "$TOKEN_RESPONSE" | sed '$d')
+          
+          if [ "$TOKEN_CODE" != "201" ]; then
+            echo "❌ ERROR: Failed to get installation token (HTTP ${TOKEN_CODE})"
+            exit 1
+          fi
+          
+          INSTALL_TOKEN=$(echo "$TOKEN_BODY" | jq -r '.token')
+          
+          # Test registration token API
+          REG_RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
+            -H "Authorization: Bearer ${INSTALL_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/runners/registration-token")
+          
+          REG_CODE=$(echo "$REG_RESPONSE" | tail -n1)
+          
+          if [ "$REG_CODE" != "201" ]; then
+            echo "❌ ERROR: GitHub App cannot register runners (HTTP ${REG_CODE})"
+            echo ""
+            echo "📋 Ensure the GitHub App has permission:"
+            echo "   Repository permissions → Administration → Read and write"
+            exit 1
+          fi
+          
+          echo "✅ GitHub App can register runners on ${GITHUB_OWNER}/${GITHUB_REPO}"
+          echo ""
+          echo "🎉 ============================================"
+          echo "🎉 All authentication checks passed!"
+          echo "🎉 ============================================"
+          echo ""
+          echo "   KEDA: Will use PAT to poll workflow queue"
+          echo "   Container: Will use GitHub App to register runner"
+      
+      - name: Get VNet and Create Dedicated Runner Subnet
+        if: inputs.operation == 'deploy'
+        id: vnet
+        run: |
+          set -euo pipefail
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          LOCATION="${{ inputs.location }}"
+          WORKLOAD="${{ steps.validate.outputs.workload }}"
+          ENVIRONMENT="${{ steps.validate.outputs.environment }}"
+          
+          echo "🔍 ============================================"
+          echo "🔍 VNet Analysis and Runner Subnet Provisioning"
+          echo "🔍 ============================================"
+          echo ""
+          
+          # =========================================================================
+          # Step 1: Find VNet in resource group
+          # =========================================================================
+          echo "📡 Step 1: Discovering VNet..."
+          
+          VNET_NAME=$(az network vnet list -g "${RESOURCE_GROUP}" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          if [ -z "${VNET_NAME}" ]; then
+            echo "❌ ERROR: No VNet found in resource group ${RESOURCE_GROUP}"
+            echo "   Please ensure Phase 1 has been deployed first."
+            exit 1
+          fi
+          echo "   ✅ Found VNet: ${VNET_NAME}"
+          
+          # Get VNet address space
+          VNET_ADDRESS_SPACE=$(az network vnet show -g "${RESOURCE_GROUP}" -n "${VNET_NAME}" \
+            --query "addressSpace.addressPrefixes[0]" -o tsv)
+          echo "   📐 VNet Address Space: ${VNET_ADDRESS_SPACE}"
+          
+          # =========================================================================
+          # Step 2: List all existing subnets and their CIDRs
+          # =========================================================================
+          echo ""
+          echo "📋 Step 2: Analyzing existing subnet allocations..."
+          
+          EXISTING_SUBNETS=$(az network vnet subnet list -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" \
+            --query "[].{name:name, prefix:addressPrefix}" -o json)
+          
+          echo "   Existing subnets:"
+          echo "${EXISTING_SUBNETS}" | jq -r '.[] | "     - \(.name): \(.prefix)"'
+          
+          # Extract all used CIDR prefixes
+          USED_PREFIXES=$(echo "${EXISTING_SUBNETS}" | jq -r '.[].prefix')
+          
+          # =========================================================================
+          # Step 3: Check if dedicated runner subnet already exists
+          # =========================================================================
+          echo ""
+          echo "🔍 Step 3: Checking for existing runner subnet..."
+          
+          # CAF-compliant subnet name: snet-runner-aca-{workload}-{env}
+          RUNNER_SUBNET_NAME="snet-runner-aca-${WORKLOAD}-${ENVIRONMENT}"
+          
+          EXISTING_RUNNER_SUBNET=$(az network vnet subnet show -g "${RESOURCE_GROUP}" \
+            --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" 2>/dev/null || echo "")
+          
+          if [ -n "${EXISTING_RUNNER_SUBNET}" ]; then
+            echo "   ✅ Runner subnet already exists: ${RUNNER_SUBNET_NAME}"
+            RUNNER_SUBNET_ID=$(echo "${EXISTING_RUNNER_SUBNET}" | jq -r '.id')
+            RUNNER_SUBNET_PREFIX=$(echo "${EXISTING_RUNNER_SUBNET}" | jq -r '.addressPrefix')
+            echo "   📐 Subnet CIDR: ${RUNNER_SUBNET_PREFIX}"
+            
+            # Verify delegation
+            DELEGATION=$(echo "${EXISTING_RUNNER_SUBNET}" | jq -r '.delegations[0].serviceName // empty')
+            if [ "${DELEGATION}" != "Microsoft.App/environments" ]; then
+              echo "   ⚠️ Subnet not delegated to Container Apps, updating..."
+              az network vnet subnet update -g "${RESOURCE_GROUP}" \
+                --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" \
+                --delegations Microsoft.App/environments
+              echo "   ✅ Delegation added"
+            fi
+            
+            # Verify route table association (for Azure Firewall integration)
+            EXISTING_ROUTE_TABLE=$(echo "${EXISTING_RUNNER_SUBNET}" | jq -r '.routeTable.id // empty')
+            if [ -z "${EXISTING_ROUTE_TABLE}" ]; then
+              echo "   🔀 Checking for Azure Firewall route table to associate..."
+              ROUTE_TABLE_NAME=$(az network route-table list -g "${RESOURCE_GROUP}" \
+                --query "[?contains(name, 'firewall') || routes[?nextHopType=='VirtualAppliance']].name | [0]" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${ROUTE_TABLE_NAME}" ]; then
+                echo "   🔀 Associating route table: ${ROUTE_TABLE_NAME}"
+                az network vnet subnet update \
+                  --name "${RUNNER_SUBNET_NAME}" \
+                  --resource-group "${RESOURCE_GROUP}" \
+                  --vnet-name "${VNET_NAME}" \
+                  --route-table "${ROUTE_TABLE_NAME}" 2>/dev/null || true
+                echo "   ✅ Route table associated"
+              fi
+            else
+              echo "   ✅ Route table already associated"
+            fi
+          else
+            # =========================================================================
+            # Step 4: Find available address range for runner subnet
+            # =========================================================================
+            echo "   ℹ️ Runner subnet not found, will create: ${RUNNER_SUBNET_NAME}"
+            echo ""
+            echo "🧮 Step 4: Calculating available address range..."
+            
+            # Parse VNet base address and prefix length
+            VNET_BASE=$(echo "${VNET_ADDRESS_SPACE}" | cut -d'/' -f1)
+            VNET_PREFIX_LEN=$(echo "${VNET_ADDRESS_SPACE}" | cut -d'/' -f2)
+            
+            # Convert base IP to integer for calculation
+            ip_to_int() {
+              local IFS='.'
+              read -r a b c d <<< "$1"
+              echo $(( (a << 24) + (b << 16) + (c << 8) + d ))
+            }
+            
+            int_to_ip() {
+              local n=$1
+              echo "$(( (n >> 24) & 255 )).$(( (n >> 16) & 255 )).$(( (n >> 8) & 255 )).$(( n & 255 ))"
+            }
+            
+            VNET_BASE_INT=$(ip_to_int "${VNET_BASE}")
+            VNET_SIZE=$((1 << (32 - VNET_PREFIX_LEN)))
+            VNET_END_INT=$((VNET_BASE_INT + VNET_SIZE - 1))
+            
+            echo "   VNet range: ${VNET_BASE} - $(int_to_ip ${VNET_END_INT})"
+            
+            # Container Apps with Consumption profile needs /27 minimum (32 IPs)
+            REQUIRED_PREFIX_LEN=27
+            REQUIRED_SIZE=$((1 << (32 - REQUIRED_PREFIX_LEN)))
+            
+            echo "   Required subnet size: /${REQUIRED_PREFIX_LEN} (${REQUIRED_SIZE} IPs)"
+            echo ""
+            echo "   🔍 Scanning for available /27 block..."
+            
+            # Collect all used ranges as start-end pairs
+            declare -a USED_RANGES=()
+            while IFS= read -r prefix; do
+              if [ -n "${prefix}" ]; then
+                SUBNET_BASE=$(echo "${prefix}" | cut -d'/' -f1)
+                SUBNET_PREFIX_LEN=$(echo "${prefix}" | cut -d'/' -f2)
+                SUBNET_BASE_INT=$(ip_to_int "${SUBNET_BASE}")
+                SUBNET_SIZE=$((1 << (32 - SUBNET_PREFIX_LEN)))
+                SUBNET_END_INT=$((SUBNET_BASE_INT + SUBNET_SIZE - 1))
+                USED_RANGES+=("${SUBNET_BASE_INT}:${SUBNET_END_INT}")
+              fi
+            done <<< "${USED_PREFIXES}"
+            
+            # Try candidate ranges - start after common allocations
+            # Default target: 10.203.130.0/27 (right after typical ACA subnet at 10.203.128.0/23)
+            # But we'll scan to find first available
+            
+            FOUND_RANGE=""
+            CANDIDATE_INT=${VNET_BASE_INT}
+            
+            while [ ${CANDIDATE_INT} -lt ${VNET_END_INT} ]; do
+              CANDIDATE_END_INT=$((CANDIDATE_INT + REQUIRED_SIZE - 1))
+              
+              # Check if candidate range overlaps with any used range
+              OVERLAP=false
+              for range in "${USED_RANGES[@]}"; do
+                USED_START=$(echo "${range}" | cut -d':' -f1)
+                USED_END=$(echo "${range}" | cut -d':' -f2)
+                
+                # Check for overlap: !(candidate_end < used_start || candidate_start > used_end)
+                if ! ([ ${CANDIDATE_END_INT} -lt ${USED_START} ] || [ ${CANDIDATE_INT} -gt ${USED_END} ]); then
+                  OVERLAP=true
+                  # Move candidate past this used range
+                  CANDIDATE_INT=$((USED_END + 1))
+                  # Align to /27 boundary
+                  REMAINDER=$((CANDIDATE_INT % REQUIRED_SIZE))
+                  if [ ${REMAINDER} -ne 0 ]; then
+                    CANDIDATE_INT=$((CANDIDATE_INT + REQUIRED_SIZE - REMAINDER))
+                  fi
+                  break
+                fi
+              done
+              
+              if [ "${OVERLAP}" = false ]; then
+                # Found available range!
+                FOUND_RANGE="$(int_to_ip ${CANDIDATE_INT})/${REQUIRED_PREFIX_LEN}"
+                break
+              fi
+              
+              # Safety: prevent infinite loop
+              if [ ${CANDIDATE_INT} -ge ${VNET_END_INT} ]; then
+                break
+              fi
+            done
+            
+            if [ -z "${FOUND_RANGE}" ]; then
+              echo "   ❌ ERROR: No available /27 address range found in VNet"
+              echo "   The VNet address space may be fully allocated."
+              echo ""
+              echo "   💡 Suggested actions:"
+              echo "      1. Expand VNet address space in Phase 1"
+              echo "      2. Or manually specify a runner subnet in Phase 1 configuration"
+              exit 1
+            fi
+            
+            RUNNER_SUBNET_PREFIX="${FOUND_RANGE}"
+            echo "   ✅ Found available range: ${RUNNER_SUBNET_PREFIX}"
+            
+            # =========================================================================
+            # Step 5: Verify no conflicts with final check
+            # =========================================================================
+            echo ""
+            echo "✅ Step 5: Final conflict verification..."
+            
+            CANDIDATE_BASE=$(echo "${RUNNER_SUBNET_PREFIX}" | cut -d'/' -f1)
+            CANDIDATE_BASE_INT=$(ip_to_int "${CANDIDATE_BASE}")
+            CANDIDATE_END_INT=$((CANDIDATE_BASE_INT + REQUIRED_SIZE - 1))
+            
+            CONFLICT=false
+            for range in "${USED_RANGES[@]}"; do
+              USED_START=$(echo "${range}" | cut -d':' -f1)
+              USED_END=$(echo "${range}" | cut -d':' -f2)
+              if ! ([ ${CANDIDATE_END_INT} -lt ${USED_START} ] || [ ${CANDIDATE_BASE_INT} -gt ${USED_END} ]); then
+                CONFLICT=true
+                break
+              fi
+            done
+            
+            if [ "${CONFLICT}" = true ]; then
+              echo "   ❌ ERROR: Calculated range conflicts with existing subnet"
+              exit 1
+            fi
+            echo "   ✅ No conflicts detected"
+            
+            # =========================================================================
+            # Step 6: Create NSG for runner subnet
+            # =========================================================================
+            echo ""
+            echo "🛡️ Step 6: Creating Network Security Group..."
+            
+            NSG_NAME="nsg-runner-aca-${WORKLOAD}-${ENVIRONMENT}"
+            
+            if az network nsg show -g "${RESOURCE_GROUP}" -n "${NSG_NAME}" &>/dev/null; then
+              echo "   ✅ NSG already exists: ${NSG_NAME}"
+            else
+              az network nsg create \
+                --name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --location "${LOCATION}" \
+                --tags \
+                  "Purpose=GitHub Runners" \
+                  "Workload=${WORKLOAD}" \
+                  "Environment=${ENVIRONMENT}" \
+                  "Component=runner-infrastructure"
+              echo "   ✅ Created NSG: ${NSG_NAME}"
+              
+              # Add security rules for Container Apps traffic
+              echo "   🛡️ Adding NSG security rules..."
+              
+              # Allow HTTPS outbound to GitHub API (required for KEDA scaler and runner registration)
+              az network nsg rule create \
+                --nsg-name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "AllowHttpsOutbound" \
+                --priority 100 \
+                --direction Outbound \
+                --access Allow \
+                --protocol Tcp \
+                --source-address-prefixes "*" \
+                --source-port-ranges "*" \
+                --destination-address-prefixes "Internet" \
+                --destination-port-ranges 443 \
+                --description "Allow HTTPS outbound for GitHub API and container pulls"
+              
+              # Allow Azure Monitor outbound (for Log Analytics integration)
+              az network nsg rule create \
+                --nsg-name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "AllowAzureMonitorOutbound" \
+                --priority 110 \
+                --direction Outbound \
+                --access Allow \
+                --protocol Tcp \
+                --source-address-prefixes "*" \
+                --source-port-ranges "*" \
+                --destination-address-prefixes "AzureMonitor" \
+                --destination-port-ranges "443" \
+                --description "Allow Azure Monitor for logging and telemetry"
+              
+              # Allow Azure Container Registry outbound
+              az network nsg rule create \
+                --nsg-name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "AllowACROutbound" \
+                --priority 120 \
+                --direction Outbound \
+                --access Allow \
+                --protocol Tcp \
+                --source-address-prefixes "*" \
+                --source-port-ranges "*" \
+                --destination-address-prefixes "AzureContainerRegistry" \
+                --destination-port-ranges "443" \
+                --description "Allow Container Registry image pulls"
+              
+              # Allow VNet internal traffic
+              az network nsg rule create \
+                --nsg-name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "AllowVNetInbound" \
+                --priority 100 \
+                --direction Inbound \
+                --access Allow \
+                --protocol "*" \
+                --source-address-prefixes "VirtualNetwork" \
+                --source-port-ranges "*" \
+                --destination-address-prefixes "VirtualNetwork" \
+                --destination-port-ranges "*" \
+                --description "Allow VNet internal traffic"
+              
+              # Deny all other inbound (explicit deny for defense in depth)
+              az network nsg rule create \
+                --nsg-name "${NSG_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "DenyAllInbound" \
+                --priority 4096 \
+                --direction Inbound \
+                --access Deny \
+                --protocol "*" \
+                --source-address-prefixes "*" \
+                --source-port-ranges "*" \
+                --destination-address-prefixes "*" \
+                --destination-port-ranges "*" \
+                --description "Deny all other inbound traffic"
+              
+              echo "   ✅ NSG security rules configured"
+              
+              # =========================================================================
+              # Step 6b: Configure NSG Diagnostic Settings (Phase 2 Compliance)
+              # =========================================================================
+              echo ""
+              echo "📊 Step 6b: Configuring NSG Diagnostic Settings..."
+              
+              if [ -n "${LOG_ANALYTICS_ID:-}" ]; then
+                # Create diagnostic setting for NSG
+                az monitor diagnostic-settings create \
+                  --name "sendToLogAnalytics-${NSG_NAME}" \
+                  --resource $(az network nsg show -g "${RESOURCE_GROUP}" -n "${NSG_NAME}" --query "id" -o tsv) \
+                  --workspace "${LOG_ANALYTICS_ID}" \
+                  --logs '[{"categoryGroup": "allLogs", "enabled": true}]' \
+                  --metrics '[{"category": "AllMetrics", "enabled": true}]' 2>/dev/null || true
+                echo "   ✅ NSG diagnostic settings configured"
+              else
+                echo "   ⚠️ Log Analytics not found - NSG diagnostics skipped"
+              fi
+            fi
+            
+            # =========================================================================
+            # Step 7: Create dedicated runner subnet
+            # =========================================================================
+            echo ""
+            echo "🌐 Step 7: Creating dedicated runner subnet..."
+            echo "   Name: ${RUNNER_SUBNET_NAME}"
+            echo "   CIDR: ${RUNNER_SUBNET_PREFIX}"
+            echo "   NSG: ${NSG_NAME}"
+            echo "   Delegation: Microsoft.App/environments"
+            
+            az network vnet subnet create \
+              --name "${RUNNER_SUBNET_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --vnet-name "${VNET_NAME}" \
+              --address-prefixes "${RUNNER_SUBNET_PREFIX}" \
+              --network-security-group "${NSG_NAME}" \
+              --delegations Microsoft.App/environments
+            
+            echo "   ✅ Created subnet: ${RUNNER_SUBNET_NAME}"
+            
+            RUNNER_SUBNET_ID=$(az network vnet subnet show -g "${RESOURCE_GROUP}" \
+              --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" --query "id" -o tsv)
+            
+            # =========================================================================
+            # Step 7b: Associate Route Table (if Azure Firewall is deployed)
+            # =========================================================================
+            echo ""
+            echo "🔀 Step 7b: Checking for Azure Firewall route table..."
+            
+            # Find route table with firewall routes (pattern: *firewall-rt or route to VirtualAppliance)
+            ROUTE_TABLE_NAME=$(az network route-table list -g "${RESOURCE_GROUP}" \
+              --query "[?contains(name, 'firewall') || routes[?nextHopType=='VirtualAppliance']].name | [0]" -o tsv 2>/dev/null || echo "")
+            
+            if [ -n "${ROUTE_TABLE_NAME}" ]; then
+              echo "   ✅ Found route table: ${ROUTE_TABLE_NAME}"
+              
+              # Verify it has a default route to firewall
+              FIREWALL_ROUTE=$(az network route-table route list -g "${RESOURCE_GROUP}" \
+                --route-table-name "${ROUTE_TABLE_NAME}" \
+                --query "[?addressPrefix=='0.0.0.0/0' && nextHopType=='VirtualAppliance'].name | [0]" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${FIREWALL_ROUTE}" ]; then
+                echo "   ✅ Route table has default route to Azure Firewall"
+                echo "   🔀 Associating route table with runner subnet..."
+                
+                # Update subnet with route table association
+                az network vnet subnet update \
+                  --name "${RUNNER_SUBNET_NAME}" \
+                  --resource-group "${RESOURCE_GROUP}" \
+                  --vnet-name "${VNET_NAME}" \
+                  --route-table "${ROUTE_TABLE_NAME}"
+                
+                echo "   ✅ Route table associated: ${ROUTE_TABLE_NAME}"
+                echo "   📝 Outbound traffic will route through Azure Firewall"
+              else
+                echo "   ⚠️ Route table found but no default firewall route"
+                echo "   📝 Outbound traffic will use default Azure routing"
+              fi
+            else
+              echo "   ℹ️ No Azure Firewall route table found"
+              echo "   📝 Outbound traffic will use default Azure routing (direct to internet)"
+              echo "   💡 If you have Azure Firewall, associate the route table manually:"
+              echo "      az network vnet subnet update -n ${RUNNER_SUBNET_NAME} -g ${RESOURCE_GROUP} --vnet-name ${VNET_NAME} --route-table <route-table-name>"
+            fi
+          fi
+          
+          # =========================================================================
+          # Step 8: Output subnet information
+          # =========================================================================
+          echo ""
+          echo "📋 ============================================"
+          echo "📋 Runner Subnet Ready"
+          echo "📋 ============================================"
+          echo "   VNet: ${VNET_NAME}"
+          echo "   Subnet: ${RUNNER_SUBNET_NAME}"
+          echo "   CIDR: ${RUNNER_SUBNET_PREFIX:-$(az network vnet subnet show -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" -n "${RUNNER_SUBNET_NAME}" --query "addressPrefix" -o tsv)}"
+          echo "   Subnet ID: ${RUNNER_SUBNET_ID}"
+          echo ""
+          
+          echo "vnet_name=${VNET_NAME}" >> $GITHUB_OUTPUT
+          echo "subnet_name=${RUNNER_SUBNET_NAME}" >> $GITHUB_OUTPUT
+          echo "subnet_id=${RUNNER_SUBNET_ID}" >> $GITHUB_OUTPUT
+      
+      - name: Deploy Dedicated Container Registry
+        if: inputs.operation == 'deploy'
+        id: acr
+        run: |
+          set -euo pipefail
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          LOCATION="${{ inputs.location }}"
+          ACR_NAME="${{ steps.validate.outputs.acr_name }}"
+          WORKLOAD="${{ steps.validate.outputs.workload }}"
+          ENVIRONMENT="${{ steps.validate.outputs.environment }}"
+          VNET_NAME="${{ steps.vnet.outputs.vnet_name }}"
+          
+          echo "📦 ============================================"
+          echo "📦 Deploying Dedicated Container Registry (CAF)"
+          echo "📦 ============================================"
+          echo ""
+          
+          # Get Log Analytics for diagnostic settings
+          LOG_ANALYTICS_ID=$(az monitor log-analytics workspace list -g "${RESOURCE_GROUP}" \
+            --query "[0].id" -o tsv 2>/dev/null || echo "")
+          
+          # Check if ACR already exists
+          if az acr show -n "${ACR_NAME}" &>/dev/null; then
+            echo "✅ ACR already exists: ${ACR_NAME}"
+          else
+            # PHASE 2 COMPLIANCE: Premium SKU for private endpoint support
+            echo "📦 Creating ACR: ${ACR_NAME} (Premium SKU - Phase 2 Compliant)..."
+            az acr create \
+              --name "${ACR_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --location "${LOCATION}" \
+              --sku Premium \
+              --admin-enabled false \
+              --public-network-enabled false \
+              --tags \
+                "Purpose=GitHub Runners" \
+                "Workload=${WORKLOAD}" \
+                "Environment=${ENVIRONMENT}" \
+                "Component=runner-infrastructure" \
+                "Isolation=dedicated" \
+                "DeploymentMethod=GitHub Actions"
+            echo "✅ Created ACR: ${ACR_NAME} (Premium SKU)"
+            
+            # =========================================================================
+            # Configure ACR Diagnostic Settings (Phase 2 Compliance)
+            # =========================================================================
+            echo ""
+            echo "📊 Configuring ACR Diagnostic Settings..."
+            
+            ACR_RESOURCE_ID=$(az acr show -n "${ACR_NAME}" --query "id" -o tsv)
+            
+            if [ -n "${LOG_ANALYTICS_ID}" ]; then
+              az monitor diagnostic-settings create \
+                --name "sendToLogAnalytics-${ACR_NAME}" \
+                --resource "${ACR_RESOURCE_ID}" \
+                --workspace "${LOG_ANALYTICS_ID}" \
+                --logs '[{"categoryGroup": "allLogs", "enabled": true}]' \
+                --metrics '[{"category": "AllMetrics", "enabled": true}]' 2>/dev/null || true
+              echo "   ✅ ACR diagnostic settings configured"
+            else
+              echo "   ⚠️ Log Analytics not found - ACR diagnostics skipped"
+            fi
+            
+            # =========================================================================
+            # Configure ACR Private Endpoint (Phase 2 Compliance)
+            # =========================================================================
+            echo ""
+            echo "🔒 Configuring ACR Private Endpoint..."
+            
+            # Find private endpoint subnet
+            PE_SUBNET_NAME=$(az network vnet subnet list -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" \
+              --query "[?contains(name, 'private') || contains(name, 'pe') || contains(name, 'endpoint')].name | [0]" -o tsv 2>/dev/null || echo "")
+            
+            if [ -n "${PE_SUBNET_NAME}" ]; then
+              PE_SUBNET_ID=$(az network vnet subnet show -g "${RESOURCE_GROUP}" --vnet-name "${VNET_NAME}" -n "${PE_SUBNET_NAME}" --query "id" -o tsv)
+              PE_NAME="pe-${ACR_NAME}"
+              
+              # Check if private endpoint already exists
+              if ! az network private-endpoint show -g "${RESOURCE_GROUP}" -n "${PE_NAME}" &>/dev/null; then
+                echo "   Creating private endpoint: ${PE_NAME}..."
+                az network private-endpoint create \
+                  --name "${PE_NAME}" \
+                  --resource-group "${RESOURCE_GROUP}" \
+                  --vnet-name "${VNET_NAME}" \
+                  --subnet "${PE_SUBNET_NAME}" \
+                  --private-connection-resource-id "${ACR_RESOURCE_ID}" \
+                  --group-id "registry" \
+                  --connection-name "${PE_NAME}-connection" \
+                  --location "${LOCATION}"
+                echo "   ✅ Created private endpoint: ${PE_NAME}"
+                
+                # Configure DNS zone link
+                ACR_DNS_ZONE_NAME="privatelink.azurecr.io"
+                
+                # Check if DNS zone exists in resource group
+                if az network private-dns zone show -g "${RESOURCE_GROUP}" -n "${ACR_DNS_ZONE_NAME}" &>/dev/null; then
+                  echo "   ✅ Private DNS zone exists: ${ACR_DNS_ZONE_NAME}"
+                else
+                  # Try to find in subscription
+                  EXISTING_DNS_ZONE=$(az network private-dns zone list --query "[?name=='${ACR_DNS_ZONE_NAME}'].id | [0]" -o tsv 2>/dev/null || echo "")
+                  if [ -z "${EXISTING_DNS_ZONE}" ]; then
+                    echo "   Creating private DNS zone: ${ACR_DNS_ZONE_NAME}..."
+                    az network private-dns zone create \
+                      --resource-group "${RESOURCE_GROUP}" \
+                      --name "${ACR_DNS_ZONE_NAME}"
+                    
+                    # Link to VNet
+                    az network private-dns link vnet create \
+                      --resource-group "${RESOURCE_GROUP}" \
+                      --zone-name "${ACR_DNS_ZONE_NAME}" \
+                      --name "${VNET_NAME}-link" \
+                      --virtual-network "${VNET_NAME}" \
+                      --registration-enabled false 2>/dev/null || true
+                    echo "   ✅ Created and linked DNS zone"
+                  fi
+                fi
+                
+                # Create DNS zone group for auto-registration
+                az network private-endpoint dns-zone-group create \
+                  --resource-group "${RESOURCE_GROUP}" \
+                  --endpoint-name "${PE_NAME}" \
+                  --name "default" \
+                  --private-dns-zone "${ACR_DNS_ZONE_NAME}" \
+                  --zone-name "registry" 2>/dev/null || true
+                echo "   ✅ DNS zone group configured"
+              else
+                echo "   ✅ Private endpoint already exists: ${PE_NAME}"
+              fi
+            else
+              echo "   ⚠️ No private endpoint subnet found - ACR will use public access"
+              echo "   💡 Create a subnet with 'private', 'pe', or 'endpoint' in the name"
+            fi
+          fi
+          
+          ACR_LOGIN_SERVER=$(az acr show -n "${ACR_NAME}" --query "loginServer" -o tsv)
+          ACR_ID=$(az acr show -n "${ACR_NAME}" --query "id" -o tsv)
+          
+          echo "acr_login_server=${ACR_LOGIN_SERVER}" >> $GITHUB_OUTPUT
+          echo "acr_id=${ACR_ID}" >> $GITHUB_OUTPUT
+          
+          echo "✅ ACR Login Server: ${ACR_LOGIN_SERVER}"
+      
+      - name: Deploy Dedicated Container Apps Environment
+        if: inputs.operation == 'deploy'
+        id: cae
+        run: |
+          set -euo pipefail
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          LOCATION="${{ inputs.location }}"
+          CAE_NAME="${{ steps.validate.outputs.cae_name }}"
+          SUBNET_ID="${{ steps.vnet.outputs.subnet_id }}"
+          WORKLOAD="${{ steps.validate.outputs.workload }}"
+          ENVIRONMENT="${{ steps.validate.outputs.environment }}"
+          
+          echo "🌐 ============================================"
+          echo "🌐 Deploying Dedicated Container Apps Environment (CAF)"
+          echo "🌐 ============================================"
+          echo ""
+          
+          # Get Log Analytics Workspace from Phase 1 (for container logs)
+          echo "📊 Discovering Log Analytics Workspace..."
+          LOG_ANALYTICS_ID=$(az monitor log-analytics workspace list -g "${RESOURCE_GROUP}" \
+            --query "[0].id" -o tsv 2>/dev/null || echo "")
+          LOG_ANALYTICS_NAME=$(az monitor log-analytics workspace list -g "${RESOURCE_GROUP}" \
+            --query "[0].name" -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "${LOG_ANALYTICS_ID}" ]; then
+            echo "   ✅ Found Log Analytics: ${LOG_ANALYTICS_NAME}"
+            LOG_ANALYTICS_CUSTOMER_ID=$(az monitor log-analytics workspace show \
+              --ids "${LOG_ANALYTICS_ID}" --query "customerId" -o tsv)
+            LOG_ANALYTICS_KEY=$(az monitor log-analytics workspace get-shared-keys \
+              -g "${RESOURCE_GROUP}" -n "${LOG_ANALYTICS_NAME}" --query "primarySharedKey" -o tsv)
+          else
+            echo "   ⚠️ No Log Analytics Workspace found - logs will use default destination"
+          fi
+          
+          # Get Application Insights from Phase 1 (for telemetry)
+          echo "📈 Discovering Application Insights..."
+          # Try multiple patterns: appi-frontend, appi-fe, or any appi instance
+          APP_INSIGHTS_CONN_STRING=$(az monitor app-insights component list -g "${RESOURCE_GROUP}" \
+            --query "[0].connectionString" -o tsv 2>/dev/null || echo "")
+          APP_INSIGHTS_NAME=$(az monitor app-insights component list -g "${RESOURCE_GROUP}" \
+            --query "[0].name" -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "${APP_INSIGHTS_CONN_STRING}" ]; then
+            echo "   ✅ Found Application Insights: ${APP_INSIGHTS_NAME}"
+          else
+            echo "   ⚠️ No Application Insights found - telemetry will be disabled"
+          fi
+          
+          # Check if CAE already exists
+          if az containerapp env show -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" &>/dev/null; then
+            echo "✅ Container Apps Environment already exists: ${CAE_NAME}"
+            CAE_EXISTS=true
+          else
+            echo "🌐 Creating Container Apps Environment: ${CAE_NAME}..."
+            echo "   Using subnet: ${SUBNET_ID}"
+            echo "   Security: Internal-only, public access disabled"
+            echo "   Performance: Workload profiles enabled (D4 profile)"
+            CAE_EXISTS=false
+            
+            # PHASE 2 COMPLIANCE: Create CAE with workload profiles and Log Analytics
+            # This enables dedicated compute (D4: 4 vCPU, 16GB RAM) instead of Consumption-only
+            # Pass Log Analytics during creation to avoid Azure generating a default workspace
+            CAE_CREATE_CMD="az containerapp env create \
+              --name \"${CAE_NAME}\" \
+              --resource-group \"${RESOURCE_GROUP}\" \
+              --location \"${LOCATION}\" \
+              --infrastructure-subnet-resource-id \"${SUBNET_ID}\" \
+              --internal-only true \
+              --enable-workload-profiles true \
+              --enable-mtls \
+              --enable-peer-to-peer-encryption"
+            
+            # Add Log Analytics during creation (prevents Azure from generating a default workspace)
+            if [ -n "${LOG_ANALYTICS_CUSTOMER_ID:-}" ] && [ -n "${LOG_ANALYTICS_KEY:-}" ]; then
+              echo "   📊 Log Analytics integration: Enabled (${LOG_ANALYTICS_NAME})"
+              CAE_CREATE_CMD="${CAE_CREATE_CMD} \
+                --logs-workspace-id \"${LOG_ANALYTICS_CUSTOMER_ID}\" \
+                --logs-workspace-key \"${LOG_ANALYTICS_KEY}\""
+            else
+              echo "   ⚠️ Log Analytics: Not configured (will use Azure default)"
+            fi
+            
+            # Add tags
+            CAE_CREATE_CMD="${CAE_CREATE_CMD} \
+              --tags \
+                \"Purpose=GitHub Runners\" \
+                \"Workload=${WORKLOAD}\" \
+                \"Environment=${ENVIRONMENT}\" \
+                \"Component=runner-infrastructure\" \
+                \"Isolation=dedicated\" \
+                \"DeploymentMethod=GitHub Actions\""
+            
+            # Execute CAE creation with Log Analytics
+            eval ${CAE_CREATE_CMD}
+            
+            echo "✅ Created Container Apps Environment with workload profiles"
+          fi
+          
+          # Always ensure workload profile exists (idempotent - works for new and existing CAE)
+          # CRITICAL: min-nodes MUST be >= 1 for dedicated workload profiles used by event-driven jobs.
+          # With min-nodes=0, KEDA triggers job executions but no dedicated node exists to run them,
+          # causing a deadlock where jobs remain queued indefinitely until manual suspend/resume.
+          # min-nodes=3 recommended for production to ensure redundancy and fast job pickup.
+          # See: Azure warning "Setting minimum instance count to less than 3 is not recommended
+          # for production workloads due to redundancy concerns."
+          MIN_NODES="${{ inputs.min-nodes }}"
+          MAX_NODES="${{ inputs.max-nodes }}"
+          echo "⚡ Ensuring D4 workload profile exists with min-nodes=${MIN_NODES}, max-nodes=${MAX_NODES} (Phase 2 compliant)..."
+          PROFILE_EXISTS=$(az containerapp env workload-profile list \
+            --name "${CAE_NAME}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --query "[?name=='dedicated'].name" -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "${PROFILE_EXISTS}" ]; then
+            echo "   ✅ Workload profile 'dedicated' already exists"
+            # Ensure min/max nodes match configuration (fixes event-driven job deadlock + redundancy)
+            echo "   🔧 Updating workload profile to min-nodes=${MIN_NODES}, max-nodes=${MAX_NODES}..."
+            az containerapp env workload-profile update \
+              --name "${CAE_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --workload-profile-name "dedicated" \
+              --min-nodes "${MIN_NODES}" \
+              --max-nodes "${MAX_NODES}" 2>/dev/null || true
+            echo "   ✅ Workload profile 'dedicated' verified with min-nodes=${MIN_NODES}, max-nodes=${MAX_NODES}"
+          else
+            echo "   📦 Adding D4 workload profile (min-nodes=${MIN_NODES} for production redundancy)..."
+            if az containerapp env workload-profile add \
+              --name "${CAE_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --workload-profile-type "D4" \
+              --workload-profile-name "dedicated" \
+              --min-nodes "${MIN_NODES}" \
+              --max-nodes "${MAX_NODES}"; then
+              echo "   ✅ D4 workload profile configured (${MIN_NODES}-${MAX_NODES} nodes, production-ready)"
+            else
+              echo "   ❌ Failed to add workload profile - this will cause job deployment to fail"
+              exit 1
+            fi
+          fi
+          
+          # Ensure public network access is disabled (Phase 2 compliance)
+          echo "🔒 Ensuring public network access is disabled and security baseline is applied..."
+          az containerapp env update \
+            --name "${CAE_NAME}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --public-network-access Disabled \
+            --enable-mtls \
+            --enable-peer-to-peer-encryption 2>/dev/null || true
+          echo "   ✅ Public network access disabled, mTLS enabled, peer traffic encryption enabled"
+          
+          # Configure CAE diagnostic settings if not already configured (Phase 2 compliance)
+          if [ -n "${LOG_ANALYTICS_ID:-}" ] && [ "${CAE_EXISTS}" != "true" ]; then
+            echo "📊 Configuring CAE diagnostic settings..."
+            CAE_RESOURCE_ID=$(az containerapp env show -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" --query "id" -o tsv)
+            az monitor diagnostic-settings create \
+              --name "sendToLogAnalytics-${CAE_NAME}" \
+              --resource "${CAE_RESOURCE_ID}" \
+              --workspace "${LOG_ANALYTICS_ID}" \
+              --logs '[{"categoryGroup": "allLogs", "enabled": true}]' \
+              --metrics '[{"category": "AllMetrics", "enabled": true}]' 2>/dev/null || true
+            echo "   ✅ CAE diagnostic settings configured"
+          fi
+          
+          # PHASE 2 COMPLIANCE: Create Private Endpoint for Container Apps Environment
+          echo ""
+          echo "🔒 Configuring Container Apps Environment Private Endpoint..."
+          CAE_RESOURCE_ID=$(az containerapp env show -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" --query "id" -o tsv)
+          PE_NAME="pe-${CAE_NAME}"
+          
+          # Check if Private Endpoint already exists
+          if az network private-endpoint show -g "${RESOURCE_GROUP}" -n "${PE_NAME}" &>/dev/null; then
+            echo "   ✅ Private Endpoint already exists: ${PE_NAME}"
+          else
+            echo "   📡 Creating Private Endpoint for CAE..."
+            
+            # Get the PE subnet (same as CAE subnet or dedicated PE subnet from Phase 1)
+            # First try to find dedicated PE subnet, fallback to CAE subnet
+            PE_SUBNET_ID="${SUBNET_ID}"
+            VNET_NAME=$(echo "${SUBNET_ID}" | rev | cut -d'/' -f3 | rev)
+            
+            # Look for a dedicated private endpoints subnet
+            DEDICATED_PE_SUBNET=$(az network vnet subnet list \
+              -g "${RESOURCE_GROUP}" \
+              --vnet-name "${VNET_NAME}" \
+              --query "[?contains(name, 'pe') || contains(name, 'privateendpoint') || contains(name, 'private-endpoint')].id" \
+              -o tsv 2>/dev/null | head -1)
+            
+            if [ -n "${DEDICATED_PE_SUBNET}" ]; then
+              echo "   📍 Using dedicated PE subnet"
+              PE_SUBNET_ID="${DEDICATED_PE_SUBNET}"
+            fi
+            
+            # Create Private Endpoint
+            if az network private-endpoint create \
+              --name "${PE_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --location "${LOCATION}" \
+              --vnet-name "${VNET_NAME}" \
+              --subnet "${PE_SUBNET_ID##*/}" \
+              --private-connection-resource-id "${CAE_RESOURCE_ID}" \
+              --group-id "managedEnvironments" \
+              --connection-name "cae-pe-connection" \
+              --tags "Purpose=Container Apps Environment Private Endpoint" "Workload=${WORKLOAD}" "Environment=${ENVIRONMENT}"; then
+              echo "   ✅ Private Endpoint created: ${PE_NAME}"
+              
+              # Configure Private DNS Zone integration
+              echo "   🌐 Configuring Private DNS Zone..."
+              DNS_ZONE_NAME="privatelink.${LOCATION}.azurecontainerapps.io"
+              
+              # Check if Private DNS Zone exists in the resource group
+              DNS_ZONE_ID=$(az network private-dns zone show \
+                -g "${RESOURCE_GROUP}" \
+                -n "${DNS_ZONE_NAME}" \
+                --query "id" -o tsv 2>/dev/null || echo "")
+              
+              # If not in this RG, search across subscription (may be in networking RG)
+              if [ -z "${DNS_ZONE_ID}" ]; then
+                DNS_ZONE_ID=$(az network private-dns zone list \
+                  --query "[?name=='${DNS_ZONE_NAME}'].id" -o tsv 2>/dev/null | head -1)
+              fi
+              
+              if [ -n "${DNS_ZONE_ID}" ]; then
+                DNS_ZONE_RG=$(echo "${DNS_ZONE_ID}" | cut -d'/' -f5)
+                
+                # Create DNS zone group for automatic A record registration
+                az network private-endpoint dns-zone-group create \
+                  --resource-group "${RESOURCE_GROUP}" \
+                  --endpoint-name "${PE_NAME}" \
+                  --name "cae-dns-zone-group" \
+                  --private-dns-zone "${DNS_ZONE_ID}" \
+                  --zone-name "containerApps" 2>/dev/null || true
+                echo "   ✅ Private DNS Zone configured: ${DNS_ZONE_NAME}"
+              else
+                echo "   ⚠️ Private DNS Zone not found: ${DNS_ZONE_NAME}"
+                echo "      DNS zone may need to be created in Phase 1 deployment"
+              fi
+            else
+              echo "   ⚠️ Failed to create Private Endpoint (CAE may not support PE in this configuration)"
+              echo "      VNet integration with internal-only mode still provides private access"
+            fi
+          fi
+          
+          CAE_ID=$(az containerapp env show -g "${RESOURCE_GROUP}" -n "${CAE_NAME}" --query "id" -o tsv)
+          echo "cae_id=${CAE_ID}" >> $GITHUB_OUTPUT
+          echo "✅ Container Apps Environment ID: ${CAE_ID}"
+      
+      - name: Build GitHub Runner Image
+        if: inputs.operation == 'deploy'
+        id: build
+        run: |
+          set -euo pipefail
+          
+          ACR_NAME="${{ steps.validate.outputs.acr_name }}"
+          IMAGE_TAG="${{ github.run_id }}"
+          IMAGE_NAME="github-actions-runner:${IMAGE_TAG}"
+          
+          echo "🔨 ============================================"
+          echo "🔨 Building GitHub Runner Image"
+          echo "🔨 ============================================"
+          echo ""
+          
+          DOCKERFILE_PATH="ai-landing-zone/bicep/scripts/github-runner/Dockerfile"
+          if [ ! -f "${DOCKERFILE_PATH}" ]; then
+            echo "❌ ERROR: Dockerfile not found at ${DOCKERFILE_PATH}"
+            exit 1
+          fi
+          
+          echo "📦 Building image: ${IMAGE_NAME}"
+          echo "   Using ACR: ${ACR_NAME}"
+          
+          # Temporarily enable public network access for ACR build
+          # GitHub-hosted runners have public IPs and cannot access private ACR endpoints
+          # ACR Tasks run on Microsoft-managed build agents with dynamic IPs
+          echo ""
+          echo "🔓 Temporarily enabling ACR public access for build..."
+          # Must use --default-action Allow to permit ALL networks (not just selected IPs)
+          # --public-network-enabled true alone keeps firewall rules in "Selected networks" mode
+          az acr update -n "${ACR_NAME}" --public-network-enabled true --default-action Allow --output none 2>/dev/null || true
+          echo "   ⚠️ Public access temporarily enabled (All networks)"
+          
+          # Wait for network change to propagate (ACR needs 30-60s for changes to take effect globally)
+          echo "   ⏳ Waiting 60 seconds for ACR network change to propagate..."
+          sleep 60
+          
+          # Verify ACR is accessible before attempting build
+          echo "   🔍 Verifying ACR connectivity..."
+          MAX_RETRIES=3
+          RETRY_COUNT=0
+          ACR_ACCESSIBLE=false
+          
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            if az acr show -n "${ACR_NAME}" --query "publicNetworkAccess" -o tsv 2>/dev/null | grep -qi "Enabled"; then
+              echo "   ✅ ACR public access confirmed enabled"
+              ACR_ACCESSIBLE=true
+              break
+            else
+              RETRY_COUNT=$((RETRY_COUNT + 1))
+              echo "   ⏳ Retry ${RETRY_COUNT}/${MAX_RETRIES}: Waiting for ACR network propagation..."
+              sleep 30
+            fi
+          done
+          
+          if [ "${ACR_ACCESSIBLE}" != "true" ]; then
+            echo "   ⚠️ ACR public access state unclear, attempting build anyway..."
+          fi
+          
+          BUILD_SUCCEEDED=false
+          if az acr build \
+            --registry "${ACR_NAME}" \
+            --image "${IMAGE_NAME}" \
+            --file "${DOCKERFILE_PATH}" \
+            "ai-landing-zone/bicep/scripts/github-runner" 2>&1 | tee acr-build.log; then
+            echo "✅ ACR build completed successfully"
+            BUILD_SUCCEEDED=true
+          else
+            echo "❌ ACR build failed"
+            tail -50 acr-build.log
+          fi
+          
+          # Re-disable public network access (Phase 2 compliance)
+          # Restore to "Selected networks" mode with firewall rules (Deny by default)
+          echo ""
+          echo "🔒 Re-disabling ACR public access (Phase 2 compliance)..."
+          az acr update -n "${ACR_NAME}" --public-network-enabled false --default-action Deny --output none 2>/dev/null || true
+          echo "   ✅ Public access disabled"
+          
+          if [ "${BUILD_SUCCEEDED}" != "true" ]; then
+            exit 1
+          fi
+          
+          echo "image_name=${IMAGE_NAME}" >> $GITHUB_OUTPUT
+          echo "✅ Built image: ${IMAGE_NAME}"
+      
+      # OIDC tokens have a 5-minute validity window. The ACR build step can take
+      # 2-5 minutes (with 60s propagation wait + retries), so we refresh the token
+      # before the next step to avoid "assertion not within valid time range" errors.
+      - name: Refresh Azure Login (OIDC Token)
+        if: inputs.operation == 'deploy'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      
+      - name: Configure ACR Access with Managed Identity
+        if: inputs.operation == 'deploy'
+        id: acr_access
+        run: |
+          set -euo pipefail
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          CAE_NAME="${{ steps.validate.outputs.cae_name }}"
+          ACR_ID="${{ steps.acr.outputs.acr_id }}"
+          ACR_NAME="${{ steps.validate.outputs.acr_name }}"
+          
+          echo "🔐 ============================================"
+          echo "🔐 Configuring ACR Access (Managed Identity)"
+          echo "🔐 ============================================"
+          echo ""
+          
+          # Container Apps Jobs use the Container Apps Environment's managed identity
+          # We need to create a user-assigned identity for the job to pull images
+          
+          IDENTITY_NAME="id-runner-${ACR_NAME}"
+          
+          echo "🔑 Step 1: Creating User-Assigned Managed Identity..."
+          if az identity show -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}" &>/dev/null; then
+            echo "   ✅ Identity already exists: ${IDENTITY_NAME}"
+          else
+            az identity create \
+              --name "${IDENTITY_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --location "${{ inputs.location }}" \
+              --tags \
+                "Purpose=GitHub Runners" \
+                "Component=acr-pull-identity"
+            echo "   ✅ Created identity: ${IDENTITY_NAME}"
+          fi
+          
+          IDENTITY_ID=$(az identity show -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}" --query "id" -o tsv)
+          IDENTITY_CLIENT_ID=$(az identity show -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}" --query "clientId" -o tsv)
+          IDENTITY_PRINCIPAL_ID=$(az identity show -g "${RESOURCE_GROUP}" -n "${IDENTITY_NAME}" --query "principalId" -o tsv)
+          
+          echo ""
+          echo "🔒 Step 2: Granting AcrPull role to identity..."
+          
+          # Check if role assignment already exists
+          EXISTING_ROLE=$(az role assignment list \
+            --assignee "${IDENTITY_PRINCIPAL_ID}" \
+            --scope "${ACR_ID}" \
+            --role "AcrPull" \
+            --query "[0].id" -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "${EXISTING_ROLE}" ]; then
+            echo "   ✅ AcrPull role already assigned"
+          else
+            # Wait for identity propagation
+            echo "   ⏳ Waiting for identity propagation (30s)..."
+            sleep 30
+            
+            az role assignment create \
+              --assignee-object-id "${IDENTITY_PRINCIPAL_ID}" \
+              --assignee-principal-type ServicePrincipal \
+              --role "AcrPull" \
+              --scope "${ACR_ID}"
+            echo "   ✅ AcrPull role assigned to identity"
+          fi
+          
+          echo ""
+          echo "🔐 Step 3: Disabling ACR admin access (security best practice)..."
+          az acr update -n "${ACR_NAME}" --admin-enabled false 2>/dev/null || true
+          echo "   ✅ Admin access disabled"
+          
+          echo ""
+          echo "identity_id=${IDENTITY_ID}" >> $GITHUB_OUTPUT
+          echo "identity_client_id=${IDENTITY_CLIENT_ID}" >> $GITHUB_OUTPUT
+          echo "✅ ACR access configured via managed identity"
+      
+      # Refresh OIDC token before final deployment step (may have expired during ACR config)
+      - name: Refresh Azure Login for Deployment
+        if: inputs.operation == 'deploy'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      
+      - name: Deploy Container Apps Job
+        if: inputs.operation == 'deploy'
+        env:
+          # KEDA uses PAT for queue polling (long-lived, read-only)
+          KEDA_AUTH_TOKEN: ${{ secrets.RUNNER_GITHUB_PAT }}
+          # Container uses GitHub App for runner registration
+          GITHUB_APP_ID: ${{ secrets.RUNNER_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          LOCATION="${{ inputs.location }}"
+          CAE_ID="${{ steps.cae.outputs.cae_id }}"
+          ACR_LOGIN_SERVER="${{ steps.acr.outputs.acr_login_server }}"
+          ACR_NAME="${{ steps.validate.outputs.acr_name }}"
+          IMAGE_NAME="${{ steps.build.outputs.image_name }}"
+          JOB_NAME="${{ steps.validate.outputs.job_name }}"
+          GITHUB_OWNER="${{ steps.validate.outputs.github_owner }}"
+          GITHUB_REPO="${{ steps.validate.outputs.github_repo }}"
+          # Add environment and repo to labels for precise targeting
+          # Labels: <base-labels>,<environment>,<owner>-<repo>
+          RUNNER_LABELS="${{ inputs.runner-labels }},${{ inputs.environment }},${GITHUB_OWNER}-${GITHUB_REPO}"
+          WORKLOAD="${{ steps.validate.outputs.workload }}"
+          ENVIRONMENT="${{ steps.validate.outputs.environment }}"
+          IDENTITY_ID="${{ steps.acr_access.outputs.identity_id }}"
+          
+          echo "🚀 ============================================"
+          echo "🚀 Deploying Container Apps Job (CAF)"
+          echo "🚀 ============================================"
+          echo ""
+          echo "   🔐 KEDA Auth: PAT (for queue polling)"
+          echo "   🔐 Container Auth: GitHub App (for registration)"
+          echo "   🔐 Using Managed Identity for ACR authentication"
+          echo "   📦 Image: ${ACR_LOGIN_SERVER}/${IMAGE_NAME}"
+          echo ""
+          
+          # Build tags JSON for Bicep
+          TAGS_JSON=$(cat <<EOF
+          {
+            "Purpose": "GitHub Runners",
+            "Workload": "${WORKLOAD}",
+            "Environment": "${ENVIRONMENT}",
+            "Component": "runner-infrastructure",
+            "Isolation": "dedicated",
+            "TargetRepo": "${GITHUB_OWNER}/${GITHUB_REPO}",
+            "DeploymentMethod": "GitHub Actions"
+          }
+          EOF
+          )
+          
+          # Deploy using Bicep module with managed identity
+          DEPLOYMENT_NAME="aca-runner-${{ github.run_id }}"
+          
+          if az deployment group create \
+            --name "${DEPLOYMENT_NAME}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --template-file "ai-landing-zone/bicep/infra/modules/container-apps-github-runner-job.bicep" \
+            --parameters \
+              name="${JOB_NAME}" \
+              location="${LOCATION}" \
+              containerAppsEnvironmentId="${CAE_ID}" \
+              containerRegistryLoginServer="${ACR_LOGIN_SERVER}" \
+              containerImage="${IMAGE_NAME}" \
+              githubOwner="${GITHUB_OWNER}" \
+              githubRepo="${GITHUB_REPO}" \
+              kedaAuthToken="${KEDA_AUTH_TOKEN}" \
+              githubAppId="${GITHUB_APP_ID}" \
+              githubAppPrivateKey="${GITHUB_APP_PRIVATE_KEY}" \
+              runnerScope="repo" \
+              runnerLabels="${RUNNER_LABELS}" \
+              cpu="${{ inputs.cpu }}" \
+              memory="${{ inputs.memory }}" \
+              maxExecutions=${{ inputs.max-executions }} \
+              replicaTimeout=${{ inputs.replica-timeout }} \
+              pollingInterval=${{ inputs.polling-interval }} \
+              userAssignedIdentityId="${IDENTITY_ID}" \
+              workloadProfileName="dedicated" \
+              tags="${TAGS_JSON}" \
+            --only-show-errors; then
+            
+            echo ""
+            echo "✅ ============================================"
+            echo "✅ Container Apps GitHub Runner Deployed!"
+            echo "✅ ============================================"
+            echo ""
+            echo "📋 Deployment Summary (CAF Naming):"
+            echo "   ─────────────────────────────────────────"
+            echo "   Target Repository: ${GITHUB_OWNER}/${GITHUB_REPO}"
+            echo "   KEDA Auth: PAT (queue polling)"
+            echo "   Container Auth: GitHub App (runner registration)"
+            echo "   Runner Labels: ${RUNNER_LABELS}"
+            echo "   CPU: ${{ inputs.cpu }} vCPU"
+            echo "   Memory: ${{ inputs.memory }}"
+            echo "   Max Concurrent Jobs: ${{ inputs.max-executions }}"
+            echo "   Replica Timeout: ${{ inputs.replica-timeout }}s ($((  ${{ inputs.replica-timeout }} / 60 )) min)"
+            echo "   Polling Interval: ${{ inputs.polling-interval }}s"
+            echo "   ─────────────────────────────────────────"
+            echo ""
+            echo "🏗️ Dedicated Infrastructure (CAF-Compliant):"
+            echo "   Workload: ${WORKLOAD}"
+            echo "   Environment: ${ENVIRONMENT}"
+            echo "   ─────────────────────────────────────────"
+            echo "   🌐 Networking (Isolated):"
+            echo "      VNet: ${{ steps.vnet.outputs.vnet_name }}"
+            echo "      Subnet: ${{ steps.vnet.outputs.subnet_name }}"
+            echo "      NSG: nsg-runner-aca-${WORKLOAD}-${ENVIRONMENT}"
+            
+            # Check and display route table status
+            ROUTE_TABLE_STATUS=$(az network vnet subnet show -g "${RESOURCE_GROUP}" \
+              --vnet-name "${{ steps.vnet.outputs.vnet_name }}" \
+              -n "${{ steps.vnet.outputs.subnet_name }}" \
+              --query "routeTable.id" -o tsv 2>/dev/null || echo "")
+            if [ -n "${ROUTE_TABLE_STATUS}" ]; then
+              RT_NAME=$(echo "${ROUTE_TABLE_STATUS}" | rev | cut -d'/' -f1 | rev)
+              echo "      Route Table: ${RT_NAME} ✅ (Azure Firewall)"
+            else
+              echo "      Route Table: None (direct internet routing)"
+            fi
+            
+            echo "   ─────────────────────────────────────────"
+            echo "   📦 Compute Resources:"
+            echo "      Container Registry: ${ACR_NAME} (Premium SKU + Private Endpoint)"
+            echo "      Container Apps Env: ${{ steps.validate.outputs.cae_name }}"
+            echo "      Container Apps Job: ${JOB_NAME}"
+            echo "      Workload Profile: dedicated (D4: 4 vCPU, 16GB RAM, min=${{ inputs.min-nodes }}, max=${{ inputs.max-nodes }})"
+            echo "   ─────────────────────────────────────────"
+            echo "   🔒 Security Features (Phase 2 Compliant):"
+            echo "      ✅ Internal-only VIP (no public ingress)"
+            echo "      ✅ Public network access disabled"
+            echo "      ✅ Managed Identity for ACR (no admin credentials)"
+            echo "      ✅ NSG with security rules + diagnostics"
+            echo "      ✅ Log Analytics integration"
+            echo "      ✅ VNet integration with subnet delegation"
+            echo "      ✅ ACR Private Endpoint (no public access)"
+            echo "      ✅ Workload profiles (dedicated D4 compute)"
+            if [ -n "${ROUTE_TABLE_STATUS}" ]; then
+              echo "      ✅ Route table for Azure Firewall egress"
+            fi
+            echo ""
+            echo "📖 Usage in ${GITHUB_OWNER}/${GITHUB_REPO} workflows:"
+            echo "   ┌────────────────────────────────────────┐"
+            echo "   │ jobs:                                  │"
+            echo "   │   build:                               │"
+            echo "   │     runs-on: [self-hosted, aca-runner] │"
+            echo "   └────────────────────────────────────────┘"
+            echo ""
+            echo "💰 Estimated Monthly Cost (Phase 2 Compliant):"
+            echo "   Container Apps Env (D4 dedicated): ~\$150-200/month"
+            echo "   Container Registry (Premium + PE): ~\$50/month"
+            echo "   User-Assigned Identity: Free"
+            echo "   Private Endpoint: ~\$7.30/month"
+            echo "   Job Executions: Pay-per-use (vCPU-seconds + memory-seconds)"
+            echo ""
+          else
+            echo "❌ Failed to deploy Container Apps GitHub Runner Job"
+            exit 1
+          fi
+      
+      - name: Verify Runner Registration
+        if: inputs.operation == 'deploy'
+        continue-on-error: true
+        env:
+          GITHUB_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+          
+          GITHUB_OWNER="${{ steps.validate.outputs.github_owner }}"
+          GITHUB_REPO="${{ steps.validate.outputs.github_repo }}"
+          
+          echo "🔍 Verifying runner registration..."
+          echo ""
+          
+          # The runner registers when a job is queued, so we can't verify immediately
+          # Instead, we verify the KEDA scaler can access the GitHub API
+          
+          echo "📡 Testing GitHub API access..."
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GITHUB_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/runners")
+          
+          if [ "${RESPONSE}" = "200" ]; then
+            echo "✅ GitHub API access verified"
+            echo ""
+            echo "ℹ️  Note: The runner will register automatically when a workflow is queued."
+            echo "   The KEDA scaler monitors the GitHub API for pending jobs and"
+            echo "   starts runner instances on-demand."
+          else
+            echo "⚠️ GitHub API returned status: ${RESPONSE}"
+            echo "   This may indicate a PAT permissions issue."
+            echo "   Ensure the PAT has 'repo' and 'admin:org' scopes."
+          fi

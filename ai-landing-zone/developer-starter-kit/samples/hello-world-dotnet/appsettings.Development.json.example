@@ -1,0 +1,22 @@
+# appsettings.Development.json - EXAMPLE
+# Copy this file and rename to appsettings.Development.json
+# DO NOT commit appsettings.Development.json to Git!
+
+{
+  "FoundryLocal": {
+    "Enabled": true,
+    "ModelName": "qwen2.5-0.5b",
+    "Endpoint": "http://localhost:8080"
+  },
+  "AzureAI": {
+    "Enabled": false,
+    "Endpoint": "https://YOUR-RESOURCE-NAME.openai.azure.com/",
+    "ApiKey": "YOUR-API-KEY",
+    "DeploymentName": "gpt-4o",
+    "ApiVersion": "2024-02-01"
+  },
+  "ApplicationInsights": {
+    "Enabled": false,
+    "ConnectionString": "InstrumentationKey=...;IngestionEndpoint=https://..."
+  }
+}

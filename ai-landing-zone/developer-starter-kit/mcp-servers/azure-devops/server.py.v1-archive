@@ -1,0 +1,388 @@
+"""
+Azure DevOps MCP Server
+
+Provides Model Context Protocol (MCP) tools for interacting with Azure DevOps:
+- Work items (query, create, update)
+- Builds and pipelines (list, trigger, view status)
+- Repositories (list, get files)
+- Pull requests (list, create, review)
+- Boards and sprints
+
+Requires AZURE_DEVOPS_PAT environment variable for authentication.
+"""
+
+import os
+import logging
+import uvicorn
+from typing import List, Dict, Any, Optional
+from datetime import datetime
+
+from azure.devops.connection import Connection
+from azure.devops.v7_1.work_item_tracking import Wiql
+from msrest.authentication import BasicAuthentication
+from fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.responses import JSONResponse
+
+# Configure logging
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Initialize Azure DevOps connection
+AZURE_DEVOPS_PAT = os.getenv("AZURE_DEVOPS_PAT")
+AZURE_DEVOPS_ORG_URL = os.getenv("AZURE_DEVOPS_ORG_URL", "https://dev.azure.com/your-org")
+
+devops_connection = None
+wit_client = None
+build_client = None
+git_client = None
+
+if not AZURE_DEVOPS_PAT:
+    logger.warning("⚠️  AZURE_DEVOPS_PAT not set - MCP server will have limited functionality")
+else:
+    try:
+        credentials = BasicAuthentication('', AZURE_DEVOPS_PAT)
+        devops_connection = Connection(base_url=AZURE_DEVOPS_ORG_URL, creds=credentials)
+        
+        # Initialize clients
+        wit_client = devops_connection.clients.get_work_item_tracking_client()
+        build_client = devops_connection.clients.get_build_client()
+        git_client = devops_connection.clients.get_git_client()
+        
+        logger.info(f"✅ Azure DevOps connection initialized: {AZURE_DEVOPS_ORG_URL}")
+    except Exception as e:
+        logger.error(f"❌ Failed to initialize Azure DevOps connection: {e}")
+
+# Create MCP server
+mcp = FastMCP("Azure DevOps MCP Server")
+
+@mcp.tool(description="""
+    Query work items using WIQL (Work Item Query Language).
+    
+    Args:
+        query (str): WIQL query string (e.g., "SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Active'")
+        project (str, optional): Project name to scope the query
+        limit (int, optional): Maximum number of work items to return. Default: 50
+    
+    Returns:
+        dict: List of work items with ID, title, state, type, and assigned to
+    """)
+def query_work_items(
+    query: str,
+    project: Optional[str] = None,
+    limit: int = 50
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Querying work items: query='{query}', project={project}")
+    
+    if not wit_client:
+        return {"error": "Azure DevOps client not initialized. Set AZURE_DEVOPS_PAT environment variable."}
+    
+    try:
+        # Execute WIQL query
+        wiql = Wiql(query=query)
+        query_result = wit_client.query_by_wiql(wiql, project=project, top=limit)
+        
+        if not query_result.work_items:
+            return {"work_items": [], "count": 0}
+        
+        # Get work item IDs
+        work_item_ids = [wi.id for wi in query_result.work_items[:limit]]
+        
+        # Get full work item details
+        work_items = wit_client.get_work_items(ids=work_item_ids, expand='All')
+        
+        # Convert to list
+        wi_list = []
+        for wi in work_items:
+            fields = wi.fields
+            wi_list.append({
+                "id": wi.id,
+                "title": fields.get("System.Title"),
+                "type": fields.get("System.WorkItemType"),
+                "state": fields.get("System.State"),
+                "assigned_to": fields.get("System.AssignedTo", {}).get("displayName") if isinstance(fields.get("System.AssignedTo"), dict) else fields.get("System.AssignedTo"),
+                "created_date": fields.get("System.CreatedDate"),
+                "changed_date": fields.get("System.ChangedDate"),
+                "priority": fields.get("Microsoft.VSTS.Common.Priority"),
+                "url": wi._links.additional_properties.get('html', {}).get('href') if wi._links else None
+            })
+        
+        logger.info(f"✅ Retrieved {len(wi_list)} work items")
+        return {
+            "work_items": wi_list,
+            "count": len(wi_list),
+            "query": query
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error querying work items: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List build pipelines for a project.
+    
+    Args:
+        project (str): Azure DevOps project name
+        limit (int, optional): Maximum number of pipelines to return. Default: 30
+    
+    Returns:
+        dict: List of build pipelines with ID, name, and metadata
+    """)
+def list_pipelines(
+    project: str,
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing pipelines: project={project}")
+    
+    if not build_client:
+        return {"error": "Azure DevOps client not initialized. Set AZURE_DEVOPS_PAT environment variable."}
+    
+    try:
+        # Get build definitions (pipelines)
+        pipelines = build_client.get_definitions(project=project, top=limit)
+        
+        pipeline_list = []
+        for pipeline in pipelines:
+            pipeline_list.append({
+                "id": pipeline.id,
+                "name": pipeline.name,
+                "path": pipeline.path,
+                "type": pipeline.type,
+                "revision": pipeline.revision,
+                "created_date": pipeline.created_date.isoformat() if pipeline.created_date else None,
+                "queue_status": pipeline.queue_status,
+                "url": pipeline._links.additional_properties.get('web', {}).get('href') if pipeline._links else None
+            })
+        
+        logger.info(f"✅ Retrieved {len(pipeline_list)} pipelines")
+        return {
+            "pipelines": pipeline_list,
+            "count": len(pipeline_list),
+            "project": project
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error listing pipelines: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List recent builds for a project or pipeline.
+    
+    Args:
+        project (str): Azure DevOps project name
+        pipeline_id (int, optional): Filter by specific pipeline ID
+        status (str, optional): Filter by build status: 'completed', 'inProgress', 'notStarted', 'all'
+        limit (int, optional): Maximum number of builds to return. Default: 20
+    
+    Returns:
+        dict: List of builds with ID, status, result, and metadata
+    """)
+def list_builds(
+    project: str,
+    pipeline_id: Optional[int] = None,
+    status: str = "all",
+    limit: int = 20
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing builds: project={project}, pipeline_id={pipeline_id}, status={status}")
+    
+    if not build_client:
+        return {"error": "Azure DevOps client not initialized. Set AZURE_DEVOPS_PAT environment variable."}
+    
+    try:
+        # Parse status filter
+        status_filter = None if status == "all" else status
+        
+        # Get builds
+        builds = build_client.get_builds(
+            project=project,
+            definitions=[pipeline_id] if pipeline_id else None,
+            status_filter=status_filter,
+            top=limit
+        )
+        
+        build_list = []
+        for build in builds:
+            build_list.append({
+                "id": build.id,
+                "build_number": build.build_number,
+                "status": build.status,
+                "result": build.result,
+                "source_branch": build.source_branch,
+                "source_version": build.source_version,
+                "queue_time": build.queue_time.isoformat() if build.queue_time else None,
+                "start_time": build.start_time.isoformat() if build.start_time else None,
+                "finish_time": build.finish_time.isoformat() if build.finish_time else None,
+                "requested_for": build.requested_for.display_name if build.requested_for else None,
+                "definition_name": build.definition.name if build.definition else None,
+                "url": build._links.additional_properties.get('web', {}).get('href') if build._links else None
+            })
+        
+        logger.info(f"✅ Retrieved {len(build_list)} builds")
+        return {
+            "builds": build_list,
+            "count": len(build_list),
+            "project": project
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error listing builds: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List Git repositories in a project.
+    
+    Args:
+        project (str): Azure DevOps project name
+        limit (int, optional): Maximum number of repositories to return. Default: 30
+    
+    Returns:
+        dict: List of repositories with ID, name, URL, and metadata
+    """)
+def list_repositories(
+    project: str,
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing repositories: project={project}")
+    
+    if not git_client:
+        return {"error": "Azure DevOps client not initialized. Set AZURE_DEVOPS_PAT environment variable."}
+    
+    try:
+        # Get repositories
+        repos = git_client.get_repositories(project=project)
+        
+        repo_list = []
+        for i, repo in enumerate(repos):
+            if i >= limit:
+                break
+            repo_list.append({
+                "id": repo.id,
+                "name": repo.name,
+                "url": repo.url,
+                "web_url": repo.web_url,
+                "default_branch": repo.default_branch,
+                "size": repo.size,
+                "is_disabled": repo.is_disabled,
+            })
+        
+        logger.info(f"✅ Retrieved {len(repo_list)} repositories")
+        return {
+            "repositories": repo_list,
+            "count": len(repo_list),
+            "project": project
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error listing repositories: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List pull requests for a repository.
+    
+    Args:
+        project (str): Azure DevOps project name
+        repository_id (str): Repository ID or name
+        status (str, optional): Filter by status: 'active', 'completed', 'abandoned', 'all'. Default: 'active'
+        limit (int, optional): Maximum number of PRs to return. Default: 30
+    
+    Returns:
+        dict: List of pull requests with ID, title, status, and metadata
+    """)
+def list_pull_requests(
+    project: str,
+    repository_id: str,
+    status: str = "active",
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing PRs: project={project}, repo={repository_id}, status={status}")
+    
+    if not git_client:
+        return {"error": "Azure DevOps client not initialized. Set AZURE_DEVOPS_PAT environment variable."}
+    
+    try:
+        # Parse status filter
+        from azure.devops.v7_1.git.models import PullRequestStatus
+        status_map = {
+            "active": PullRequestStatus.ACTIVE,
+            "completed": PullRequestStatus.COMPLETED,
+            "abandoned": PullRequestStatus.ABANDONED,
+            "all": PullRequestStatus.ALL
+        }
+        status_filter = status_map.get(status.lower(), PullRequestStatus.ACTIVE)
+        
+        # Get pull requests
+        prs = git_client.get_pull_requests(
+            repository_id=repository_id,
+            search_criteria={'status': status_filter},
+            project=project,
+            top=limit
+        )
+        
+        pr_list = []
+        for pr in prs:
+            pr_list.append({
+                "pull_request_id": pr.pull_request_id,
+                "title": pr.title,
+                "description": pr.description,
+                "status": pr.status,
+                "created_by": pr.created_by.display_name if pr.created_by else None,
+                "creation_date": pr.creation_date.isoformat() if pr.creation_date else None,
+                "source_ref_name": pr.source_ref_name,
+                "target_ref_name": pr.target_ref_name,
+                "merge_status": pr.merge_status,
+                "url": pr.url,
+            })
+        
+        logger.info(f"✅ Retrieved {len(pr_list)} pull requests")
+        return {
+            "pull_requests": pr_list,
+            "count": len(pr_list),
+            "project": project,
+            "repository": repository_id
+        }
+    
+    except Exception as e:
+        logger.error(f"❌ Error listing pull requests: {e}")
+        return {"error": str(e)}
+
+# Health check endpoint
+async def health_check(request):
+    status = "healthy" if devops_connection else "degraded"
+    return JSONResponse({
+        "status": status,
+        "service": "Azure DevOps MCP Server",
+        "azure_devops_connected": devops_connection is not None,
+        "organization_url": AZURE_DEVOPS_ORG_URL,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+# Create Starlette app with health endpoint
+app = Starlette(
+    routes=[
+        Route('/health', health_check),
+        Route('/sse', mcp.sse_server_endpoint),
+    ],
+)
+
+if __name__ == "__main__":
+    host = os.getenv("MCP_HOST", "0.0.0.0")
+    port = int(os.getenv("MCP_PORT", "8080"))
+    reload = os.getenv("MCP_DEBUG", "false").lower() == "true"
+    
+    logger.info(f"🚀 Starting Azure DevOps MCP Server on {host}:{port}")
+    logger.info(f"📝 Debug mode: {reload}")
+    logger.info(f"🔑 Azure DevOps authentication: {'✅ Configured' if AZURE_DEVOPS_PAT else '❌ Not configured'}")
+    logger.info(f"🏢 Organization URL: {AZURE_DEVOPS_ORG_URL}")
+    
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level=LOG_LEVEL.lower()
+    )

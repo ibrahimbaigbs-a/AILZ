@@ -1,0 +1,27 @@
+# Security Baseline Assessment Dependencies
+# Python 3.11+
+
+# Azure SDK
+azure-identity==1.19.0
+azure-mgmt-security==7.0.0
+azure-mgmt-resource==23.1.1
+azure-keyvault-secrets==4.9.0
+azure-monitor-opentelemetry==1.7.0
+
+# CLI and utilities
+azure-cli-core==2.67.0
+
+# Data processing
+pandas==2.2.3
+pyyaml==6.0.2
+
+# Reporting
+jinja2==3.1.6
+matplotlib==3.9.2
+
+# HTTP requests (for webhooks)
+requests==2.32.4
+
+# Testing
+pytest==8.3.3
+pytest-asyncio==0.24.0

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "5992581290897002063"
+    }
+  },
+  "parameters": {
+    "vmssName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the VMSS to attach the AADSSHLoginForLinux extension to."
+      }
+    },
+    "mdmId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional MDM enrollment identifier for AADSSHLoginForLinux. Leave empty to skip Intune/MDM auto-enrollment."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Compute/virtualMachineScaleSets/extensions",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}/AADSSHLoginForLinux', parameters('vmssName'))]",
+      "properties": {
+        "publisher": "Microsoft.Azure.ActiveDirectory.LinuxSSH",
+        "type": "AADSSHLoginForLinux",
+        "typeHandlerVersion": "1.0",
+        "autoUpgradeMinorVersion": true,
+        "enableAutomaticUpgrade": false,
+        "settings": {
+          "mdmId": "[parameters('mdmId')]"
+        }
+      }
+    }
+  ]
+}

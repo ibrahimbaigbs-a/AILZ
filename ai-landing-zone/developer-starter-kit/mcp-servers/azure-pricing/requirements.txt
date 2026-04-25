@@ -1,0 +1,19 @@
+# Azure Pricing MCP Server Dependencies
+# Based on official implementation: https://github.com/sboludaf/mcp-azure-pricing
+# Last Updated: December 5, 2025
+
+# FastMCP for Model Context Protocol
+fastmcp>=0.2.0
+
+# Starlette for ASGI application
+starlette>=0.45.0
+
+# Uvicorn for ASGI server
+uvicorn[standard]>=0.34.0
+
+# HTTP requests (security fix for CVE-2024-35195)
+requests>=2.32.3
+
+# Pydantic for settings and validation
+pydantic>=2.10.5
+pydantic-settings>=2.7.0

@@ -1,0 +1,264 @@
+name: Security Baseline Assessment
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: 'Resource group name to assess'
+        required: true
+        type: string
+      fail_on_critical:
+        description: 'Fail workflow if critical findings exist'
+        required: false
+        type: boolean
+        default: true
+      export_format:
+        description: 'Report format'
+        required: false
+        type: choice
+        options:
+          - json
+          - html
+          - csv
+        default: html
+  
+  workflow_call:
+    inputs:
+      resource_group:
+        required: true
+        type: string
+      fail_on_critical:
+        required: false
+        type: boolean
+        default: true
+      export_format:
+        required: false
+        type: string
+        default: html
+    secrets:
+      AZURE_CREDENTIALS:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+      TEAMS_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+  security-events: write
+
+jobs:
+  security-assessment:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      
+      - name: Install Dependencies
+        run: |
+          cd ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment
+          pip install -r requirements.txt
+      
+      - name: Run Security Baseline Assessment
+        id: assessment
+        run: |
+          cd ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment
+          
+          python assess_security_baseline.py \
+            --subscription-id "${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+            --resource-group "${{ inputs.resource_group }}" \
+            --custom-baseline "custom_baseline.yaml" \
+            --export-format "${{ inputs.export_format }}" \
+            --output-file "assessment-results.${{ inputs.export_format }}" \
+            ${{ inputs.fail_on_critical && '--fail-on-critical' || '' }}
+        continue-on-error: true
+      
+      - name: Parse Assessment Results
+        id: parse_results
+        run: |
+          cd ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment
+          
+          if [ -f "assessment-results.json" ]; then
+            # Extract metrics from JSON
+            SECURITY_SCORE=$(jq -r '.security_score' assessment-results.json)
+            CRITICAL_COUNT=$(jq -r '.critical_count' assessment-results.json)
+            HIGH_COUNT=$(jq -r '.high_count' assessment-results.json)
+            MEDIUM_COUNT=$(jq -r '.medium_count' assessment-results.json)
+            COMPLIANCE_STATUS=$(jq -r '.compliance_status' assessment-results.json)
+            
+            echo "security_score=$SECURITY_SCORE" >> $GITHUB_OUTPUT
+            echo "critical_count=$CRITICAL_COUNT" >> $GITHUB_OUTPUT
+            echo "high_count=$HIGH_COUNT" >> $GITHUB_OUTPUT
+            echo "medium_count=$MEDIUM_COUNT" >> $GITHUB_OUTPUT
+            echo "compliance_status=$COMPLIANCE_STATUS" >> $GITHUB_OUTPUT
+          else
+            # Generate JSON for parsing if HTML was exported
+            python assess_security_baseline.py \
+              --subscription-id "${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+              --resource-group "${{ inputs.resource_group }}" \
+              --custom-baseline "custom_baseline.yaml" \
+              --export-format "json" \
+              --output-file "assessment-results.json"
+            
+            SECURITY_SCORE=$(jq -r '.security_score' assessment-results.json)
+            CRITICAL_COUNT=$(jq -r '.critical_count' assessment-results.json)
+            HIGH_COUNT=$(jq -r '.high_count' assessment-results.json)
+            MEDIUM_COUNT=$(jq -r '.medium_count' assessment-results.json)
+            COMPLIANCE_STATUS=$(jq -r '.compliance_status' assessment-results.json)
+            
+            echo "security_score=$SECURITY_SCORE" >> $GITHUB_OUTPUT
+            echo "critical_count=$CRITICAL_COUNT" >> $GITHUB_OUTPUT
+            echo "high_count=$HIGH_COUNT" >> $GITHUB_OUTPUT
+            echo "medium_count=$MEDIUM_COUNT" >> $GITHUB_OUTPUT
+            echo "compliance_status=$COMPLIANCE_STATUS" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Check for Critical Issues
+        if: inputs.fail_on_critical
+        run: |
+          CRITICAL_COUNT="${{ steps.parse_results.outputs.critical_count }}"
+          
+          if [ "$CRITICAL_COUNT" -gt 0 ]; then
+            echo "::error::Security assessment failed with $CRITICAL_COUNT critical issues"
+            echo "::error::Deployment blocked - remediate critical findings before proceeding"
+            exit 1
+          else
+            echo "✅ No critical security issues found - deployment approved"
+          fi
+      
+      - name: Upload Assessment Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-assessment-report-${{ github.run_number }}
+          path: |
+            ai-landing-zone/developer-starter-kit/samples/security-baseline-assessment/assessment-results.*
+          retention-days: 90
+      
+      - name: Comment on Pull Request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const securityScore = '${{ steps.parse_results.outputs.security_score }}';
+            const criticalCount = parseInt('${{ steps.parse_results.outputs.critical_count }}');
+            const highCount = parseInt('${{ steps.parse_results.outputs.high_count }}');
+            const mediumCount = parseInt('${{ steps.parse_results.outputs.medium_count }}');
+            const complianceStatus = '${{ steps.parse_results.outputs.compliance_status }}';
+            
+            const statusEmoji = criticalCount === 0 ? '✅' : '❌';
+            const statusText = criticalCount === 0 ? 'PASS' : 'FAIL';
+            const statusColor = criticalCount === 0 ? '28a745' : 'd73a49';
+            
+            const comment = `## 🔒 Security Baseline Assessment Results
+            
+            **Resource Group:** \`${{ inputs.resource_group }}\`  
+            **Status:** ${statusEmoji} **${statusText}**  
+            **Security Score:** ${securityScore}/100  
+            **Compliance Status:** ${complianceStatus}
+            
+            ### 📊 Findings Summary
+            
+            | Severity | Count |
+            |----------|-------|
+            | 🔴 Critical | ${criticalCount} |
+            | 🟠 High | ${highCount} |
+            | 🟡 Medium | ${mediumCount} |
+            
+            ${criticalCount > 0 ? `
+            ### ⚠️ Action Required
+            
+            **Deployment blocked due to ${criticalCount} critical security issue(s).**
+            
+            Please review the assessment report and remediate all critical findings before proceeding.
+            The detailed report is available in the workflow artifacts.
+            ` : `
+            ### ✅ Security Approved
+            
+            No critical security issues found. Deployment approved from security perspective.
+            ${highCount > 0 ? `\n⚠️ Note: ${highCount} high severity issue(s) should be addressed in follow-up work.` : ''}
+            `}
+            
+            ---
+            📥 [Download Full Report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
+      
+      - name: Send Teams Notification
+        if: always() && secrets.TEAMS_WEBHOOK_URL != ''
+        run: |
+          SECURITY_SCORE="${{ steps.parse_results.outputs.security_score }}"
+          CRITICAL_COUNT="${{ steps.parse_results.outputs.critical_count }}"
+          HIGH_COUNT="${{ steps.parse_results.outputs.high_count }}"
+          MEDIUM_COUNT="${{ steps.parse_results.outputs.medium_count }}"
+          COMPLIANCE_STATUS="${{ steps.parse_results.outputs.compliance_status }}"
+          
+          if [ "$CRITICAL_COUNT" -gt 0 ]; then
+            STATUS_COLOR="d73a49"
+            STATUS_TEXT="FAILED"
+            STATUS_EMOJI="❌"
+          else
+            STATUS_COLOR="28a745"
+            STATUS_TEXT="PASSED"
+            STATUS_EMOJI="✅"
+          fi
+          
+          curl -H "Content-Type: application/json" -d '{
+            "@type": "MessageCard",
+            "@context": "https://schema.org/extensions",
+            "summary": "Security Baseline Assessment",
+            "themeColor": "'"$STATUS_COLOR"'",
+            "title": "🔒 Security Baseline Assessment - '"$STATUS_TEXT"'",
+            "sections": [{
+              "activityTitle": "Resource Group: ${{ inputs.resource_group }}",
+              "activitySubtitle": "Security Score: '"$SECURITY_SCORE"'/100",
+              "facts": [
+                {"name": "Status:", "value": "'"$STATUS_EMOJI $STATUS_TEXT"'"},
+                {"name": "Critical Issues:", "value": "'"$CRITICAL_COUNT"'"},
+                {"name": "High Severity:", "value": "'"$HIGH_COUNT"'"},
+                {"name": "Medium Severity:", "value": "'"$MEDIUM_COUNT"'"},
+                {"name": "Compliance:", "value": "'"$COMPLIANCE_STATUS"'"}
+              ]
+            }],
+            "potentialAction": [{
+              "@type": "OpenUri",
+              "name": "View Workflow Run",
+              "targets": [{"os": "default", "uri": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}]
+            }]
+          }' ${{ secrets.TEAMS_WEBHOOK_URL }}
+      
+      - name: Create GitHub Security Advisory
+        if: steps.parse_results.outputs.critical_count > 0
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Note: This requires GitHub Advanced Security
+            // Create security advisory for critical findings
+            const criticalCount = '${{ steps.parse_results.outputs.critical_count }}';
+            
+            console.log(`⚠️ ${criticalCount} critical security findings detected`);
+            console.log('Consider creating a security advisory in GitHub Advanced Security');
+      
+      - name: Fail Workflow on Critical Issues
+        if: inputs.fail_on_critical && steps.parse_results.outputs.critical_count > 0
+        run: |
+          echo "::error::Workflow failed due to critical security findings"
+          exit 1

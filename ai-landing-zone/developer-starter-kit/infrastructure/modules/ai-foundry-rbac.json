@@ -1,0 +1,100 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.38.33.27573",
+      "templateHash": "4296481558550657353"
+    }
+  },
+  "parameters": {
+    "aiFoundryCognitiveServicesAccountName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the existing AI Foundry Cognitive Services account (hub)"
+      }
+    },
+    "aiSearchServiceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the existing AI Search service"
+      }
+    },
+    "deployRbacAssignments": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy RBAC assignments (set to false to skip during identity polling issues)"
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[parameters('deployRbacAssignments')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Search/searchServices/{0}', parameters('aiSearchServiceName'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7'), resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'search-index-contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7')]",
+        "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), '2024-10-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Allows AI Foundry to read and write search indexes for RAG scenarios"
+      }
+    },
+    {
+      "condition": "[parameters('deployRbacAssignments')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Search/searchServices/{0}', parameters('aiSearchServiceName'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0'), resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'search-service-contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0')]",
+        "principalId": "[reference(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), '2024-10-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Allows AI Foundry to manage AI Search service configuration"
+      },
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7'), resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'search-index-contributor'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "aiFoundryPrincipalId": {
+      "type": "string",
+      "metadata": {
+        "description": "AI Foundry managed identity principal ID"
+      },
+      "value": "[reference(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), '2024-10-01', 'full').identity.principalId]"
+    },
+    "aiSearchServiceId": {
+      "type": "string",
+      "metadata": {
+        "description": "AI Search service resource ID"
+      },
+      "value": "[resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName'))]"
+    },
+    "searchIndexRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Search Index Data Contributor role assignment ID (if deployed)"
+      },
+      "value": "[if(parameters('deployRbacAssignments'), extensionResourceId(resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8ebe5a00-799e-43f5-93ac-243d3dce84a7'), resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'search-index-contributor')), '')]"
+    },
+    "searchServiceRoleAssignmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Search Service Contributor role assignment ID (if deployed)"
+      },
+      "value": "[if(parameters('deployRbacAssignments'), extensionResourceId(resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.CognitiveServices/accounts', parameters('aiFoundryCognitiveServicesAccountName')), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7ca78c08-252a-4471-8644-bb5ff32d4ba0'), resourceId('Microsoft.Search/searchServices', parameters('aiSearchServiceName')), 'search-service-contributor')), '')]"
+    },
+    "rbacDeployed": {
+      "type": "bool",
+      "metadata": {
+        "description": "RBAC deployment status"
+      },
+      "value": "[parameters('deployRbacAssignments')]"
+    }
+  }
+}

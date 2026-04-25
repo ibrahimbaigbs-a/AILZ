@@ -1,0 +1,3847 @@
+name: Deploy AI Landing Zone Terraform
+
+# This workflow deploys the complete AI Landing Zone infrastructure including:
+# - Core Infrastructure: Microsoft Defender for Cloud (subscription-level security), Virtual Networks, DNS, NAT Gateway
+# - AI Services: Azure AI Foundry, Azure AI Search, Azure OpenAI
+# - Data Services: Azure Storage, Azure Cosmos DB, Azure Container Registry
+# - Monitoring: Log Analytics, Application Insights (frontend/backend)
+# - Optional Services: Microsoft Fabric, Azure Bot Service, Logic Apps, Azure Firewall, Application Gateway, JumpBox VMs
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment'
+        required: true
+        default: Integration
+      var-file:
+        description: '📝 Terraform Variables File - Path to tfvars file with deployment configuration (leave blank to skip)'
+        required: false
+        default: ai-landing-zone/terraform/dev-full.tfvars
+      location:
+        description: '🌍 Azure Region Override - Primary deployment region for global resources (leave empty to use tfvars default, all regions support Azure OpenAI, AI Foundry, AI Search, and Cosmos DB)'
+        type: choice
+        required: false
+        default: ''
+        options:
+          - ''
+          - eastus
+          - eastus2
+          - westus
+          - westus2
+          - westus3
+          - centralus
+          - northcentralus
+          - southcentralus
+          - westcentralus
+          - canadacentral
+          - canadaeast
+          - northeurope
+          - westeurope
+          - uksouth
+          - ukwest
+          - francecentral
+          - germanywestcentral
+          - switzerlandnorth
+          - norwayeast
+          - swedencentral
+          - australiaeast
+          - southeastasia
+          - eastasia
+          - japaneast
+          - koreacentral
+          - southafricanorth
+          - uaenorth
+          - brazilsouth
+          - southindia
+          - centralindia
+      resource-group-name:
+        description: '📁 Resource Group Override - Name of the resource group to deploy into (leave empty to use tfvars default)'
+        required: false
+        default: ''
+      fabric-capacity-location:
+        description: '📊 Microsoft Fabric Capacity Region - Optional override for Fabric location (must support API version 2023-11-01)'
+        required: false
+        default: ''
+      jumpbox-os-version:
+        description: '💻 JumpBox Operating System - Windows version for JumpBox Virtual Machine Scale Set'
+        type: choice
+        required: false
+        default: WindowsServer2022
+        options:
+          - WindowsServer2022
+          - WindowsServer2025
+          - Windows11
+      jumpbox-sku:
+        description: '⚡ JumpBox VM Size (SKU) - Virtual machine size for JumpBox instances (affects performance and cost)'
+        type: choice
+        required: false
+        default: Standard_D4s_v3
+        options:
+          - Standard_B2s     # Budget tier for minimal development (matches Bicep workflow)
+          - Standard_B2ms
+          - Standard_D2s_v5  # v5 series - better availability and performance
+          - Standard_D4s_v3
+          - Standard_D4s_v5  # v5 series - better availability and performance
+          - Standard_D8s_v3
+          - Standard_E4s_v3
+          - Standard_E8s_v3
+      jumpbox-instance-count:
+        description: '🔢 JumpBox Instance Count - Number of VM instances in scale set (minimum 2 for high availability)'
+        type: number
+        required: false
+        default: 2
+      advanced-options-json:
+        description: '🔧 Advanced Options - JSON payload for deployment controls (propagation waits, replaceResources). Example: {"waitOverrides":{"aiFoundryIdentitySeconds":900}}'
+        required: false
+        default: ''
+      action:
+        description: '🚀 Terraform Action - Choose Terraform operation: plan (preview changes), apply (deploy infrastructure), destroy (remove resources)'
+        type: choice
+        required: true
+        default: plan
+        options:
+          - plan
+          - apply
+          - destroy
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  security-scanning:
+    name: Security Scanning & IaC Analysis
+    runs-on: ubuntu-latest
+    outputs:
+      checkov_passed: ${{ steps.checkov.outputs.passed }}
+      checkov_failed: ${{ steps.checkov.outputs.failed }}
+      checkov_passed_count: ${{ steps.checkov.outputs.passed }}
+      secret_scan_passed: ${{ steps.secret-scan.outputs.passed }}
+      secrets_found: ${{ steps.secret-scan.outputs.secrets_found }}
+      security_findings: ${{ steps.summary.outputs.findings }}
+      # Note: terraform_fmt and terraform_validate outputs removed - checks moved to terraform job
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret scanning
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.5
+          terraform_wrapper: false
+
+      - name: Install Checkov
+        run: |
+          pip install checkov
+
+      - name: Run Checkov on Terraform Templates
+        id: checkov
+        continue-on-error: true
+        run: |
+          set +e  # Continue on errors to collect all findings
+          
+          echo "🔍 Running Checkov security analysis on Terraform templates..."
+          
+          # Run Checkov on all Terraform files
+          # Note: Skipping --download-external-modules for performance (AVMs are pre-vetted)
+          checkov \
+            --directory ai-landing-zone/terraform/ \
+            --framework terraform \
+            --output cli \
+            --output json \
+            --output-file-path checkov-results \
+            --compact \
+            --quiet
+          
+          CHECKOV_EXIT_CODE=$?
+          
+          # Check if results file exists
+          if [ -f "checkov-results/results_json.json" ]; then
+            FAILED_CHECKS=$(jq '.summary.failed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            PASSED_CHECKS=$(jq '.summary.passed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            SKIPPED_CHECKS=$(jq '.summary.skipped' checkov-results/results_json.json 2>/dev/null || echo "0")
+            
+            echo "📊 Checkov Results:"
+            echo "   ✅ Passed: $PASSED_CHECKS"
+            echo "   ❌ Failed: $FAILED_CHECKS"
+            echo "   ⏭️  Skipped: $SKIPPED_CHECKS"
+            
+            # Store results for summary
+            echo "failed=$FAILED_CHECKS" >> $GITHUB_OUTPUT
+            echo "passed=$PASSED_CHECKS" >> $GITHUB_OUTPUT
+            echo "skipped=$SKIPPED_CHECKS" >> $GITHUB_OUTPUT
+            
+            # Set overall status (pass if no failures)
+            if [ "$FAILED_CHECKS" -eq 0 ]; then
+              echo "passed=true" >> $GITHUB_OUTPUT
+              echo "✅ Checkov: No security issues found"
+            else
+              echo "passed=false" >> $GITHUB_OUTPUT
+              echo "⚠️  Checkov: $FAILED_CHECKS security issues found (see details below)"
+              
+              # Show failed checks summary
+              if command -v jq &> /dev/null; then
+                echo ""
+                echo "Failed Checks Summary (top 20):"
+                jq -r '.results.failed_checks[] | "- [\(.check_id)] \(.check_name) in \(.file_path)"' \
+                  checkov-results/results_json.json 2>/dev/null | head -20
+              fi
+            fi
+          else
+            echo "⚠️  Checkov results file not found"
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "failed=0" >> $GITHUB_OUTPUT
+            echo "passed=0" >> $GITHUB_OUTPUT
+            echo "skipped=0" >> $GITHUB_OUTPUT
+          fi
+
+      # Note: Terraform fmt check removed - performed in main terraform job to avoid duplication
+      
+      - name: Run Secret Detection
+        id: secret-scan
+        continue-on-error: true
+        run: |
+          set +e
+          
+          echo "🔍 Scanning for exposed secrets..."
+          
+          # Patterns to search for (basic secret detection)
+          PATTERNS=(
+            "password\s*=\s*['\"][^'\"]{8,}"
+            "api[_-]?key\s*=\s*['\"][^'\"]{8,}"
+            "secret\s*=\s*['\"][^'\"]{8,}"
+            "token\s*=\s*['\"][^'\"]{8,}"
+            "connectionstring\s*=\s*['\"][^'\"]{8,}"
+            "AKIA[0-9A-Z]{16}"  # AWS Access Key
+            "AIza[0-9A-Za-z\\-_]{35}"  # Google API Key
+          )
+          
+          SECRETS_FOUND=0
+          
+          # Search in IaC files only (not all code)
+          # Exclude .terraform directory (downloaded modules) and comment lines
+          for PATTERN in "${PATTERNS[@]}"; do
+            MATCHES=$(grep -rniE "$PATTERN" \
+              ai-landing-zone/terraform/ \
+              --include="*.tf" \
+              --include="*.tfvars" \
+              --include="*.json" \
+              --exclude-dir=".terraform" \
+              2>/dev/null | grep -v "^\s*#" | grep -v "^\s*//" || true)
+            
+            if [ -n "$MATCHES" ]; then
+              echo "⚠️  Potential secret pattern found: $PATTERN"
+              echo "$MATCHES" | head -5
+              SECRETS_FOUND=$((SECRETS_FOUND + 1))
+            fi
+          done
+          
+          # Check for Azure connection strings and keys
+          AZURE_SECRETS=$(grep -rniE \
+            "(DefaultEndpointsProtocol=https|AccountKey=|SharedAccessSignature=)" \
+            ai-landing-zone/terraform/ \
+            --include="*.tf" \
+            --include="*.tfvars" \
+            --include="*.json" \
+            2>/dev/null || true)
+          
+          if [ -n "$AZURE_SECRETS" ]; then
+            echo "⚠️  Potential Azure credentials found"
+            echo "$AZURE_SECRETS" | head -5
+            SECRETS_FOUND=$((SECRETS_FOUND + 1))
+          fi
+          
+          echo "secrets_found=$SECRETS_FOUND" >> $GITHUB_OUTPUT
+          
+          if [ $SECRETS_FOUND -eq 0 ]; then
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "✅ No exposed secrets detected"
+          else
+            echo "passed=false" >> $GITHUB_OUTPUT
+            echo "❌ Potential secrets found: $SECRETS_FOUND patterns matched"
+            echo "⚠️  Review findings above and ensure all secrets use GitHub Secrets or Key Vault"
+          fi
+
+      - name: Generate Security Summary
+        id: summary
+        run: |
+          CHECKOV_FAILED="${{ steps.checkov.outputs.failed }}"
+          SECRETS_FOUND="${{ steps.secret-scan.outputs.secrets_found }}"
+          
+          TOTAL_FINDINGS=$((CHECKOV_FAILED + SECRETS_FOUND))
+          
+          echo "findings=$TOTAL_FINDINGS" >> $GITHUB_OUTPUT
+          
+          echo ""
+          echo "## 🔒 Security Scanning Summary"
+          echo "================================"
+          echo "Checkov Security Checks: ${{ steps.checkov.outputs.failed }} failed, ${{ steps.checkov.outputs.passed }} passed"
+          echo "Secret Detection: ${{ steps.secret-scan.outputs.secrets_found }} potential secrets found"
+          echo ""
+          echo "Note: Terraform fmt and validate checks are performed in the main terraform job"
+          echo ""
+          echo "Total Security Findings: $TOTAL_FINDINGS"
+          
+          if [ $TOTAL_FINDINGS -eq 0 ]; then
+            echo "✅ All security scans passed!"
+          else
+            echo "⚠️  Security findings detected - review above for details"
+          fi
+
+      - name: Upload Checkov Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkov-security-results-ailz-terraform
+          path: checkov-results/
+          retention-days: 30
+
+  estimate-deployment-cost:
+    needs: security-scanning
+    if: inputs.action == 'apply' || inputs.action == 'plan'  # Only estimate for apply/plan operations
+    name: Estimate AI Landing Zone Costs
+    runs-on: ubuntu-latest
+    outputs:
+      estimated_monthly_cost_min: ${{ steps.estimate.outputs.monthly_cost_min }}
+      estimated_monthly_cost_max: ${{ steps.estimate.outputs.monthly_cost_max }}
+      services_enabled: ${{ steps.estimate.outputs.services_enabled }}
+      cost_breakdown: ${{ steps.estimate.outputs.cost_breakdown }}
+    env:
+      TF_VAR_FILE: ${{ inputs['var-file'] || 'ai-landing-zone/terraform/dev-full.tfvars' }}
+      LOCATION: ${{ inputs.location }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Cost Estimation Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y jq bc curl
+          python -m pip install --quiet python-hcl2 >/dev/null
+
+      - name: Parse deployment toggles for cost estimation
+        id: parse-toggles
+        run: |
+          set -euo pipefail
+          echo "📋 Parsing deployment toggles from tfvars file for cost estimation..."
+
+          # Resolve absolute path
+          TF_VAR_FILE_ABS=$(realpath "${TF_VAR_FILE}")
+          
+          # Track toggle keys (matching terraform job)
+          TOGGLE_KEYS=(
+            TOGGLE_AI_FOUNDRY
+            TOGGLE_FABRIC
+            TOGGLE_AI_SEARCH
+            TOGGLE_BOT_SERVICE
+            TOGGLE_LOGIC_APPS
+            TOGGLE_STORAGE
+            TOGGLE_KEYVAULT
+            TOGGLE_CONTAINER_REGISTRY
+            TOGGLE_CONTAINER_APPS
+            TOGGLE_COSMOS_DB
+            TOGGLE_APP_CONFIG
+            TOGGLE_API_MANAGEMENT
+            TOGGLE_LOG_ANALYTICS
+            TOGGLE_APP_INSIGHTS
+            TOGGLE_VM
+            TOGGLE_FIREWALL
+            TOGGLE_APP_GATEWAY
+          )
+
+          # Default all toggles to false
+          declare -A TOGGLE_VALUES
+          for key in "${TOGGLE_KEYS[@]}"; do
+            TOGGLE_VALUES["${key}"]=false
+          done
+          TOGGLE_VALUES["TOGGLE_AI_FOUNDRY"]=true  # Always enabled
+
+          if [ -f "${TF_VAR_FILE_ABS}" ]; then
+            echo "📄 Reading toggles from: ${TF_VAR_FILE_ABS}"
+
+            python - > toggles-env.tmp <<'EOF'
+          import os
+          import hcl2
+
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          if not path:
+            raise SystemExit(0)
+
+          with open(path, 'r', encoding='utf-8') as fp:
+            data = hcl2.load(fp)
+
+          def read_bool(path):
+            node = data
+            for segment in path[:-1]:
+              node = node.get(segment) or {}
+            value = node.get(path[-1])
+            return bool(value) if isinstance(value, bool) else False
+
+          vm_build = read_bool(['buildvm_definition', 'deploy'])
+          vm_jump = read_bool(['jumpvm_definition', 'deploy'])
+
+          toggles = {
+            'TOGGLE_AI_FOUNDRY': True,
+            'TOGGLE_FABRIC': read_bool(['fabric_capacity_definition', 'deploy']),
+            'TOGGLE_AI_SEARCH': read_bool(['ks_ai_search_definition', 'deploy']),
+            'TOGGLE_BOT_SERVICE': read_bool(['bot_service_definition', 'deploy']),
+            'TOGGLE_LOGIC_APPS': read_bool(['logic_app_standard_plan_definition', 'deploy']),
+            'TOGGLE_STORAGE': read_bool(['genai_storage_account_definition', 'deploy']),
+            'TOGGLE_KEYVAULT': read_bool(['genai_key_vault_definition', 'deploy']),
+            'TOGGLE_CONTAINER_REGISTRY': read_bool(['genai_container_registry_definition', 'deploy']),
+            'TOGGLE_CONTAINER_APPS': read_bool(['container_app_environment_definition', 'deploy']),
+            'TOGGLE_COSMOS_DB': read_bool(['genai_cosmosdb_definition', 'deploy']),
+            'TOGGLE_APP_CONFIG': read_bool(['genai_app_configuration_definition', 'deploy']),
+            'TOGGLE_API_MANAGEMENT': read_bool(['apim_definition', 'deploy']),
+            'TOGGLE_LOG_ANALYTICS': read_bool(['law_definition', 'deploy']),
+            'TOGGLE_APP_INSIGHTS': read_bool(['app_insights_definitions', 'frontend', 'deploy']) or read_bool(['app_insights_definitions', 'backend', 'deploy']),
+            'TOGGLE_VM': vm_build or vm_jump,
+            'TOGGLE_FIREWALL': read_bool(['firewall_definition', 'deploy']),
+            'TOGGLE_APP_GATEWAY': read_bool(['app_gateway_definition', 'deploy']),
+          }
+
+          # ── performanceConfiguration-equivalent fields for SKU-aware cost estimation ──
+          # Container Apps: first workload profile type (D4, D8, E4, etc. or Consumption)
+          profiles = (data.get('container_app_environment_definition') or {}).get('workload_profiles') or []
+          workload_profile_type = profiles[0].get('workload_profile_type', 'Consumption') if profiles else 'Consumption'
+          toggles['CONTAINER_APPS_WORKLOAD_PROFILE_TYPE'] = workload_profile_type
+
+          # Storage: combine account_tier + account_replication_type into Bicep-style SKU name (e.g. Standard_ZRS)
+          storage_def = data.get('genai_storage_account_definition') or {}
+          account_tier = storage_def.get('account_tier', 'Standard')
+          account_replication = storage_def.get('account_replication_type', 'LRS')
+          toggles['STORAGE_SKU_NAME'] = f"{account_tier}_{account_replication}"
+
+          # AI Search: sku tier + replicas + partitions for SU-based pricing
+          search_def = data.get('ks_ai_search_definition') or {}
+          toggles['AI_SEARCH_SKU'] = search_def.get('sku', 'standard')
+          toggles['AI_SEARCH_REPLICA_COUNT'] = str(search_def.get('replica_count', 1))
+          toggles['AI_SEARCH_PARTITION_COUNT'] = str(search_def.get('partition_count', 1))
+
+          for key, value in toggles.items():
+            if isinstance(value, bool):
+              print(f"{key}={'true' if value else 'false'}")
+            else:
+              print(f"{key}={value}")
+          EOF
+
+            if [ -s toggles-env.tmp ]; then
+              while IFS='=' read -r key value; do
+                [ -z "${key}" ] && continue
+                TOGGLE_VALUES["${key}"]="${value}"
+              done < toggles-env.tmp
+            fi
+            rm -f toggles-env.tmp
+          fi
+
+          # Export toggles to file for cost script
+          TOGGLES_FILE="/tmp/ailz-deployment-toggles.env"
+          for key in "${TOGGLE_KEYS[@]}"; do
+            value="${TOGGLE_VALUES[${key}]}"
+            echo "${key}=${value}" >> "$TOGGLES_FILE"
+          done
+
+          # Export performanceConfiguration-equivalent vars for SKU-aware cost estimation
+          PERF_KEYS=(CONTAINER_APPS_WORKLOAD_PROFILE_TYPE STORAGE_SKU_NAME AI_SEARCH_SKU AI_SEARCH_REPLICA_COUNT AI_SEARCH_PARTITION_COUNT)
+          for key in "${PERF_KEYS[@]}"; do
+            value="${TOGGLE_VALUES[${key}]:-}"
+            [ -n "${value}" ] && echo "${key}=${value}" >> "$TOGGLES_FILE"
+          done
+          echo "🔧 Performance config: ContainerApps=${TOGGLE_VALUES[CONTAINER_APPS_WORKLOAD_PROFILE_TYPE]:-Consumption}, Storage=${TOGGLE_VALUES[STORAGE_SKU_NAME]:-Standard_LRS}, AISearch=${TOGGLE_VALUES[AI_SEARCH_SKU]:-standard} (${TOGGLE_VALUES[AI_SEARCH_REPLICA_COUNT]:-1}r×${TOGGLE_VALUES[AI_SEARCH_PARTITION_COUNT]:-1}p)"
+
+          echo "toggles_file=$TOGGLES_FILE" >> $GITHUB_OUTPUT
+          echo "✅ Deployment toggles parsed successfully"
+        env:
+          TF_VAR_FILE_ABS: ${{ env.TF_VAR_FILE }}
+
+      - name: Run Cost Estimation (Direct Azure Pricing API)
+        id: estimate
+        continue-on-error: true
+        run: |
+          echo "💰 Estimating AI Landing Zone deployment costs using Azure Pricing API..."
+          echo ""
+          
+          REGION="${{ inputs.location }}"
+          ENVIRONMENT="${{ inputs.environment }}"
+          TOGGLES_FILE="${{ steps.parse-toggles.outputs.toggles_file }}"
+          
+          echo "📋 Configuration:"
+          echo "  Region: $REGION"
+          echo "  Environment: $ENVIRONMENT"
+          echo "  Toggles file: $TOGGLES_FILE"
+          echo ""
+          
+          # Make script executable
+          SCRIPT_PATH="ai-landing-zone/developer-starter-kit/scripts/estimate-azure-cost.sh"
+          chmod +x "$SCRIPT_PATH"
+          
+          # Execute cost estimation with Direct API (AILZ mode)
+          # NOTE: Do NOT capture stderr (2>&1) - log messages go to stderr, JSON goes to stdout
+          # Capturing stderr would mix log messages with JSON output, causing jq parse errors
+          RESULT=$("$SCRIPT_PATH" --mode ailz --region "$REGION" --environment "$ENVIRONMENT" --toggles "$TOGGLES_FILE")
+          EXIT_CODE=$?
+          
+          if [[ $EXIT_CODE -eq 0 ]]; then
+              # Parse JSON output
+              MONTHLY_MIN=$(echo "$RESULT" | jq -r '.monthly_cost_min // 0')
+              MONTHLY_MAX=$(echo "$RESULT" | jq -r '.monthly_cost_max // 0')
+              SERVICES_ENABLED=$(echo "$RESULT" | jq -r '.services_enabled // 0')
+              
+              # Number formatting function (adds comma separators)
+              format_number() {
+                printf "%'d" "$1" 2>/dev/null || echo "$1"
+              }
+              
+              # Format cost numbers with commas
+              MONTHLY_MIN_FORMATTED=$(format_number "$MONTHLY_MIN")
+              MONTHLY_MAX_FORMATTED=$(format_number "$MONTHLY_MAX")
+              
+              # Build breakdown string - use jq to create semicolon-separated string directly
+              # This avoids paste command issues with line concatenation
+              BREAKDOWN=$(echo "$RESULT" | jq -r '[.services[] | "\(.name): $\(.min)-$\(.max)/month"] | join(";")')
+              
+              # Set outputs
+              echo "monthly_cost_min=$MONTHLY_MIN" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=$MONTHLY_MAX" >> $GITHUB_OUTPUT
+              echo "services_enabled=$SERVICES_ENABLED" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=$BREAKDOWN" >> $GITHUB_OUTPUT
+              
+              echo ""
+              echo "💵 Estimated Monthly Cost: \$$MONTHLY_MIN_FORMATTED - \$$MONTHLY_MAX_FORMATTED ($SERVICES_ENABLED services enabled)"
+              echo ""
+              echo "📊 Cost Breakdown:"
+              # Format individual service costs with commas
+              echo "$RESULT" | jq -r '.services[] | [.name, .min, .max] | @tsv' | while IFS=$'\t' read -r name min max; do
+                echo "  $name: \$$(format_number "$min") - \$$(format_number "$max")/month"
+              done
+              echo ""
+              echo "💡 Cost Optimization Tips:"
+              echo "  - Review COST_OPTIMIZATION_GUIDE.md for savings opportunities"
+              echo "  - Disable unused toggles to reduce infrastructure costs"
+              echo "  - Consider Reserved Capacity for production workloads (up to 65% savings)"
+              echo ""
+          else
+              echo "⚠️  Cost estimation failed, continuing with deployment..."
+              echo "Error output: $RESULT"
+              
+              # Set default outputs
+              echo "monthly_cost_min=N/A" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=N/A" >> $GITHUB_OUTPUT
+              echo "services_enabled=0" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=Estimation unavailable (API query failed)" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Publish Cost Estimation Summary
+        if: always()
+        env:
+          COST_MIN: ${{ steps.estimate.outputs.monthly_cost_min }}
+          COST_MAX: ${{ steps.estimate.outputs.monthly_cost_max }}
+          SERVICES_ENABLED: ${{ steps.estimate.outputs.services_enabled }}
+          COST_BREAKDOWN: ${{ steps.estimate.outputs.cost_breakdown }}
+        run: |
+          set -euo pipefail
+
+          MIN_VALUE=${COST_MIN:-N/A}
+          MAX_VALUE=${COST_MAX:-N/A}
+          SERVICES_VALUE=${SERVICES_ENABLED:-0}
+          BREAKDOWN_VALUE=${COST_BREAKDOWN:-}
+
+          echo "## 💰 AI Landing Zone Cost Estimate" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          # Summary Table
+          echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+          
+          if [ -n "$MIN_VALUE" ] && [ "$MIN_VALUE" != "N/A" ] && [ -n "$MAX_VALUE" ] && [ "$MAX_VALUE" != "N/A" ]; then
+            echo "| **Estimated Monthly Range** | \$${MIN_VALUE} - \$${MAX_VALUE} |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| **Estimated Monthly Range** | Not available (see job logs) |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          echo "| **Services Enabled** | ${SERVICES_VALUE} |" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$BREAKDOWN_VALUE" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "### 📊 Cost Breakdown by Service" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Service | Estimated Monthly Cost |" >> "$GITHUB_STEP_SUMMARY"
+            echo "|---------|------------------------|" >> "$GITHUB_STEP_SUMMARY"
+
+            # Process each service entry (separated by semicolons)
+            # Use a temporary file to avoid subshell issues with GITHUB_STEP_SUMMARY redirection
+            TEMP_BREAKDOWN=$(mktemp)
+            # Split on semicolon, preserving spaces and handling each service entry
+            IFS=';' read -ra SERVICE_ENTRIES <<< "$BREAKDOWN_VALUE"
+            for ENTRY in "${SERVICE_ENTRIES[@]}"; do
+              # Trim leading/trailing whitespace
+              TRIMMED=$(echo "$ENTRY" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+              if [ -n "$TRIMMED" ]; then
+                # Split on FIRST colon only to separate service name and cost
+                # Use parameter expansion to extract before and after first colon
+                SERVICE="${TRIMMED%%:*}"
+                COST="${TRIMMED#*:}"
+                # Trim whitespace from both parts
+                SERVICE=$(echo "$SERVICE" | xargs)
+                COST=$(echo "$COST" | xargs)
+                echo "| $SERVICE | $COST |" >> "$TEMP_BREAKDOWN"
+              fi
+            done
+            # Append all rows to summary
+            cat "$TEMP_BREAKDOWN" >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$TEMP_BREAKDOWN"
+          fi
+          
+          # Add note about core security services
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 🔒 Core Security Services" >> "$GITHUB_STEP_SUMMARY"
+          echo "The deployment includes **Microsoft Defender for Cloud** (subscription-level security) which provides:" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Defender for AI Services" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Defender for Storage (DefenderForStorageV2)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Defender for Container Registry" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Defender for Key Vault" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "_Note: Defender costs are included in the subscription-level pricing and are not itemized per resource._" >> "$GITHUB_STEP_SUMMARY"
+
+  terraform:
+    name: Terraform ${{ inputs.action }}
+    # Self-hosted runner configuration for 1ES GitHub Runner Pool
+    #[self-hosted, 1ES.Pool=1ES-GH-Runner-Pool-Ubuntu]
+    runs-on: ubuntu-latest
+    needs: [security-scanning, estimate-deployment-cost]
+    if: always()  # Run even if security scanning has findings or cost estimation fails (non-blocking)
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_WORKING_DIR: ai-landing-zone/terraform
+      TF_VAR_FILE: ${{ inputs['var-file'] || 'ai-landing-zone/terraform/dev-full.tfvars' }}
+      TF_ACTION: ${{ inputs.action || 'plan' }}
+      LOCATION: ${{ inputs.location }}
+      RESOURCE_GROUP_NAME: ${{ inputs['resource-group-name'] }}
+      FABRIC_CAPACITY_LOCATION: ${{ inputs['fabric-capacity-location'] }}
+      JUMPBOX_OS_VERSION: ${{ inputs['jumpbox-os-version'] }}
+      JUMPBOX_SKU: ${{ inputs['jumpbox-sku'] }}
+      JUMPBOX_INSTANCE_COUNT: ${{ inputs['jumpbox-instance-count'] }}
+      ADVANCED_OPTIONS_JSON: ${{ inputs['advanced-options-json'] }}
+      REPLACE_RESOURCES: ''
+      AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE: ''
+      AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE: ''
+      ARM_USE_OIDC: true
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_AZUREAD: true
+      TF_HTTP_RETRY_MAX: 5
+      TF_HTTP_RETRY_WAIT_MIN: 1
+      TF_HTTP_RETRY_WAIT_MAX: 30
+      TF_VAR_FILE_ABS: ''
+      # Terraform Backend Configuration (Azure Storage)
+      TERRAFORM_BACKEND_RG: ${{ secrets.TERRAFORM_BACKEND_RESOURCE_GROUP }}
+      TERRAFORM_BACKEND_SA: ${{ secrets.TERRAFORM_BACKEND_STORAGE_ACCOUNT }}
+      TERRAFORM_BACKEND_CONTAINER: ${{ secrets.TERRAFORM_BACKEND_CONTAINER }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Terraform CLI
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.5
+          terraform_wrapper: false
+
+      - name: Configure Terraform plugin cache
+        run: |
+          echo "🔧 Configuring Terraform plugin cache..."
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          cat > "$HOME/.terraformrc" << 'EOF'
+          plugin_cache_dir   = "$HOME/.terraform.d/plugin-cache"
+          disable_checkpoint = true
+          EOF
+          echo "✅ Plugin cache configured at $HOME/.terraform.d/plugin-cache"
+
+      - name: Restore Terraform plugin cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.terraform.d/plugin-cache
+          key: ${{ runner.os }}-terraform-plugin-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            ${{ runner.os }}-terraform-plugin-
+
+      - name: Pre-download Terraform providers
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "📦 Pre-downloading Terraform providers to cache..."
+          
+          # Test connectivity to Terraform Registry first
+          echo "🔍 Testing Terraform Registry connectivity..."
+          if curl -sSf --connect-timeout 10 --max-time 30 https://registry.terraform.io/.well-known/terraform.json -o /dev/null; then
+            echo "✅ Terraform Registry is reachable"
+          else
+            echo "❌ WARNING: Cannot reach Terraform Registry - this will likely cause provider download failures"
+            echo "This indicates a network connectivity issue from the GitHub Actions runner"
+          fi
+          
+          # Check if lock file exists
+          if [ ! -f ".terraform.lock.hcl" ]; then
+            echo "⚠️ No .terraform.lock.hcl file found - skipping pre-download"
+            exit 0
+          fi
+          
+          echo "📋 Lock file found, warming provider cache without modifying it..."
+          if terraform init -backend=false -input=false -lockfile=readonly -no-color >/dev/null 2>&1; then
+            echo "✅ Provider cache warmed using backendless init"
+          else
+            echo "⚠️ Provider cache warm-up failed (will rely on main terraform init step)"
+          fi
+
+          # Clean up the transient .terraform directory so the main init starts fresh
+          rm -rf .terraform .terraform.tfstate .terraform.tfstate.lock.info 2>/dev/null || true
+
+      - name: Authenticate to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Configure Terraform backend RBAC
+        run: |
+          set -euo pipefail
+          echo "🔐 Configuring Terraform backend permissions..."
+          
+          # Only configure if backend is enabled
+          if [ -z "${TERRAFORM_BACKEND_RG:-}" ] || [ -z "${TERRAFORM_BACKEND_SA:-}" ]; then
+            echo "ℹ️  Backend not configured - skipping RBAC setup"
+            exit 0
+          fi
+          
+          echo "📋 Backend Configuration:"
+          echo "  Resource Group: ${TERRAFORM_BACKEND_RG}"
+          echo "  Storage Account: ${TERRAFORM_BACKEND_SA}"
+          echo ""
+          
+          # Get current Service Principal Object ID
+          SP_OBJECT_ID=$(az ad sp show --id "${ARM_CLIENT_ID}" --query id -o tsv)
+          echo "✅ Service Principal Object ID: ${SP_OBJECT_ID}"
+          
+          # Build storage account scope
+          STORAGE_SCOPE="/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/${TERRAFORM_BACKEND_RG}/providers/Microsoft.Storage/storageAccounts/${TERRAFORM_BACKEND_SA}"
+          
+          # Check if role assignment already exists
+          EXISTING_ASSIGNMENT=$(az role assignment list \
+            --assignee "${SP_OBJECT_ID}" \
+            --role "Storage Blob Data Contributor" \
+            --scope "${STORAGE_SCOPE}" \
+            --query '[].id' -o tsv 2>/dev/null || true)
+          
+          if [ -n "${EXISTING_ASSIGNMENT}" ]; then
+            echo "✅ Role assignment already exists - backend permissions configured"
+            ROLE_ASSIGNED_NOW=false
+          else
+            echo "🔧 Assigning 'Storage Blob Data Contributor' role..."
+            ROLE_ASSIGNED_NOW=false
+            
+            if az role assignment create \
+              --role "Storage Blob Data Contributor" \
+              --assignee-object-id "${SP_OBJECT_ID}" \
+              --assignee-principal-type ServicePrincipal \
+              --scope "${STORAGE_SCOPE}" \
+              --output json 2>&1; then
+              echo "✅ Role assignment created successfully"
+              ROLE_ASSIGNED_NOW=true
+            else
+              ASSIGN_EXIT_CODE=$?
+              echo ""
+              echo "❌ Failed to assign role (exit code: ${ASSIGN_EXIT_CODE})"
+              echo ""
+              echo "🔍 Checking if Service Principal has subscription-level permissions..."
+              
+              # Check for subscription Owner or Contributor role
+              SUB_ROLES=$(az role assignment list \
+                --assignee "${SP_OBJECT_ID}" \
+                --scope "/subscriptions/${ARM_SUBSCRIPTION_ID}" \
+                --query "[?roleDefinitionName=='Owner' || roleDefinitionName=='Contributor'].roleDefinitionName" \
+                -o tsv 2>/dev/null || true)
+              
+              if echo "${SUB_ROLES}" | grep -q "Owner"; then
+                echo "✅ Service Principal has subscription Owner role"
+                echo "ℹ️  Owner role includes Storage Blob Data Contributor permissions"
+                echo "ℹ️  Terraform backend should work despite role assignment failure"
+              else
+                echo ""
+                echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                echo "⚠️  CRITICAL: Missing Required Permissions"
+                echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                echo ""
+                echo "The Service Principal needs 'Storage Blob Data Contributor' role"
+                echo "on the backend storage account for Terraform state management."
+                echo ""
+                echo "Please ask an administrator to run:"
+                echo ""
+                echo "  az role assignment create \\"
+                echo "    --role 'Storage Blob Data Contributor' \\"
+                echo "    --assignee-object-id '${SP_OBJECT_ID}' \\"
+                echo "    --assignee-principal-type ServicePrincipal \\"
+                echo "    --scope '${STORAGE_SCOPE}'"
+                echo ""
+                echo "Alternatively, grant the Service Principal one of these roles:"
+                echo "  - 'Owner' at subscription or resource group level"
+                echo "  - 'Storage Blob Data Owner' on the storage account"
+                echo ""
+                echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                exit 1
+              fi
+            fi
+          fi
+          
+          # Check and configure network access for GitHub Actions runners
+          echo "🌐 Checking storage account network configuration..."
+          NETWORK_CONFIG=$(az storage account show \
+            --name "${TERRAFORM_BACKEND_SA}" \
+            --resource-group "${TERRAFORM_BACKEND_RG}" \
+            --query '{publicAccess: publicNetworkAccess, defaultAction: networkRuleSet.defaultAction, bypass: networkRuleSet.bypass}' \
+            -o json 2>/dev/null || echo '{}')
+          
+          PUBLIC_ACCESS=$(echo "${NETWORK_CONFIG}" | jq -r '.publicAccess // "Enabled"')
+          DEFAULT_ACTION=$(echo "${NETWORK_CONFIG}" | jq -r '.defaultAction // "Allow"')
+          BYPASS=$(echo "${NETWORK_CONFIG}" | jq -r '.bypass // "AzureServices"')
+          
+          echo "  Current configuration:"
+          echo "    - Public Network Access: ${PUBLIC_ACCESS}"
+          echo "    - Default Action: ${DEFAULT_ACTION}"
+          echo "    - Bypass: ${BYPASS}"
+          
+          NETWORK_ACCESS_NEEDED=false
+          
+          # Check if network restrictions might block GitHub Actions
+          if [ "${PUBLIC_ACCESS}" = "Disabled" ]; then
+            echo "  ⚠️  Public network access is disabled"
+            echo "  ℹ️  Azure AD authentication should work, but checking if temporary access needed..."
+            NETWORK_ACCESS_NEEDED=true
+          elif [ "${DEFAULT_ACTION}" = "Deny" ]; then
+            echo "  ⚠️  Default network action is Deny (firewall rules active)"
+            if ! echo "${BYPASS}" | grep -qi "AzureServices"; then
+              echo "  ⚠️  'Allow trusted Microsoft services' is not enabled"
+              echo "  ℹ️  Temporarily enabling public access for GitHub Actions runner..."
+              NETWORK_ACCESS_NEEDED=true
+            else
+              echo "  ✅ 'Allow trusted Microsoft services' is enabled - access should work"
+            fi
+          else
+            echo "  ✅ Network configuration allows external access"
+          fi
+          
+          # Temporarily enable public access if needed (will be reverted after terraform operations)
+          NETWORK_ACCESS_MODIFIED=false
+          if [ "${NETWORK_ACCESS_NEEDED}" = "true" ]; then
+            echo ""
+            echo "🔓 Temporarily enabling storage account network access for workflow..."
+            
+            if az storage account update \
+              --name "${TERRAFORM_BACKEND_SA}" \
+              --resource-group "${TERRAFORM_BACKEND_RG}" \
+              --public-network-access Enabled \
+              --default-action Allow \
+              --output none 2>/dev/null; then
+              echo "✅ Storage account network access temporarily enabled"
+              NETWORK_ACCESS_MODIFIED=true
+              
+              # Export flag for cleanup step
+              echo "BACKEND_NETWORK_ACCESS_MODIFIED=true" >> "$GITHUB_ENV"
+              echo "BACKEND_ORIGINAL_PUBLIC_ACCESS=${PUBLIC_ACCESS}" >> "$GITHUB_ENV"
+              echo "BACKEND_ORIGINAL_DEFAULT_ACTION=${DEFAULT_ACTION}" >> "$GITHUB_ENV"
+              
+              echo "⏳ Waiting 15 seconds for network configuration to propagate..."
+              sleep 15
+            else
+              echo "⚠️  Failed to modify network access (may not have required permissions)"
+              echo "ℹ️  Proceeding anyway - Azure AD auth may still work"
+            fi
+          fi
+          
+          # Wait for RBAC propagation if role was just assigned
+          if [ "${ROLE_ASSIGNED_NOW}" = "true" ]; then
+            echo ""
+            echo "⏳ Waiting 60 seconds for Azure RBAC role assignment to propagate..."
+            echo "   (This ensures Terraform backend can access the state storage)"
+            sleep 60
+            echo "✅ RBAC propagation wait completed"
+          fi
+          echo ""
+
+      - name: Validate workflow inputs
+        run: |
+          set -euo pipefail
+          echo "🔍 Validating workflow inputs..."
+
+          # Validate Azure credentials
+          if [ -z "${ARM_CLIENT_ID:-}" ] || [ -z "${ARM_TENANT_ID:-}" ] || [ -z "${ARM_SUBSCRIPTION_ID:-}" ]; then
+            echo "❌ Azure federated identity secrets (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) must be configured on the selected environment." >&2
+            exit 1
+          fi
+          echo "✅ Azure credentials configured"
+
+          # Validate Terraform working directory exists
+          if [ ! -d "${TF_WORKING_DIR}" ]; then
+            echo "❌ Terraform working directory '${TF_WORKING_DIR}' was not found" >&2
+            exit 1
+          fi
+          echo "✅ Terraform directory found: ${TF_WORKING_DIR}"
+
+          # Validate variable file if specified
+          if [ -n "${TF_VAR_FILE}" ] && [ "${TF_VAR_FILE}" != "" ]; then
+            if [ ! -f "${TF_VAR_FILE}" ]; then
+              echo "❌ Variable file '${TF_VAR_FILE}' was not found" >&2
+              exit 1
+            fi
+            echo "✅ Variable file found: ${TF_VAR_FILE}"
+            echo "TF_VAR_FILE_ABS=$(realpath "${TF_VAR_FILE}")" >> "$GITHUB_ENV"
+          else
+            echo "ℹ️ No variable file specified"
+          fi
+
+          # Validate Azure authentication is working
+          if ! az account show > /dev/null 2>&1; then
+            echo "❌ Azure authentication failed" >&2
+            exit 1
+          fi
+          echo "✅ Azure authentication successful"
+
+          # Handle global location override
+          if [ -n "${LOCATION}" ]; then
+            echo "✅ Global location override provided: ${LOCATION}"
+            echo "TF_VAR_location=${LOCATION}" >> "$GITHUB_ENV"
+          else
+            echo "ℹ️ Using Terraform defaults for global location"
+          fi
+
+          # Handle resource group name override
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            echo "✅ Resource group name override provided: ${RESOURCE_GROUP_NAME}"
+            echo "TF_VAR_resource_group_name=${RESOURCE_GROUP_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "ℹ️ Using Terraform defaults for resource group name"
+          fi
+
+          # Check if secondary VNet is enabled in variable file
+          if [ -n "${FABRIC_CAPACITY_LOCATION}" ]; then
+            echo "✅ Fabric Capacity location override provided: ${FABRIC_CAPACITY_LOCATION}"
+            echo "TF_VAR_fabric_capacity_location=${FABRIC_CAPACITY_LOCATION}" >> "$GITHUB_ENV"
+          else
+            echo "ℹ️ Using Terraform defaults for Fabric Capacity location"
+          fi
+
+          # Handle JumpBox configuration overrides (build complete JSON object once)
+          JUMPBOX_OVERRIDES_PROVIDED=false
+          JUMPBOX_JSON_PARTS=()
+          
+          if [ -n "${JUMPBOX_OS_VERSION}" ]; then
+            echo "✅ JumpBox OS version override provided: ${JUMPBOX_OS_VERSION}"
+            JUMPBOX_JSON_PARTS+=("\"os_version\":\"${JUMPBOX_OS_VERSION}\"")
+            JUMPBOX_OVERRIDES_PROVIDED=true
+          fi
+          
+          if [ -n "${JUMPBOX_SKU}" ]; then
+            echo "✅ JumpBox SKU override provided: ${JUMPBOX_SKU}"
+            JUMPBOX_JSON_PARTS+=("\"sku\":\"${JUMPBOX_SKU}\"")
+            JUMPBOX_OVERRIDES_PROVIDED=true
+          fi
+          
+          if [ -n "${JUMPBOX_INSTANCE_COUNT}" ]; then
+            echo "✅ JumpBox instance count override provided: ${JUMPBOX_INSTANCE_COUNT}"
+            # Validate minimum of 2 instances
+            if [ "${JUMPBOX_INSTANCE_COUNT}" -lt 2 ]; then
+              echo "❌ JumpBox instance count must be at least 2 for high availability" >&2
+              exit 1
+            fi
+            JUMPBOX_JSON_PARTS+=("\"instance_count\":${JUMPBOX_INSTANCE_COUNT}")
+            JUMPBOX_OVERRIDES_PROVIDED=true
+          fi
+          
+          if [ "${JUMPBOX_OVERRIDES_PROVIDED}" = true ]; then
+            # Join all parts with commas and create final JSON object
+            JUMPBOX_JSON=$(IFS=,; echo "${JUMPBOX_JSON_PARTS[*]}")
+            JUMPBOX_DEFINITION_JSON="{${JUMPBOX_JSON},\"deploy\":true}"
+            echo "📋 JumpBox configuration override: ${JUMPBOX_DEFINITION_JSON}"
+            echo "TF_VAR_jumpvm_definition=${JUMPBOX_DEFINITION_JSON}" >> "$GITHUB_ENV"
+          else
+            echo "ℹ️ Using tfvars defaults for JumpBox configuration"
+          fi
+
+          # Parse advanced options JSON for wait overrides and resource replacements
+          ADVANCED_OPTIONS_PAYLOAD="${ADVANCED_OPTIONS_JSON:-}"
+          if [ -n "${ADVANCED_OPTIONS_PAYLOAD}" ]; then
+            echo "🔧 Advanced options JSON supplied - validating..."
+            if ! printf '%s' "${ADVANCED_OPTIONS_PAYLOAD}" | jq empty >/dev/null 2>&1; then
+              echo "❌ Advanced options JSON is invalid. Provide a valid JSON object." >&2
+              exit 1
+            fi
+
+            ADVANCED_OPTIONS_CANONICAL=$(printf '%s' "${ADVANCED_OPTIONS_PAYLOAD}" | jq -c '.')
+            echo "ADVANCED_OPTIONS_CANONICAL=${ADVANCED_OPTIONS_CANONICAL}" >> "$GITHUB_ENV"
+
+            AI_FOUNDRY_WAIT=$(printf '%s' "${ADVANCED_OPTIONS_CANONICAL}" | jq -r '.waitOverrides.aiFoundryIdentitySeconds // empty')
+            if [ -n "${AI_FOUNDRY_WAIT}" ]; then
+              if ! [[ "${AI_FOUNDRY_WAIT}" =~ ^[0-9]+$ ]]; then
+                echo "❌ waitOverrides.aiFoundryIdentitySeconds must be a positive integer" >&2
+                exit 1
+              fi
+              if [ "${AI_FOUNDRY_WAIT}" -lt 60 ]; then
+                echo "❌ waitOverrides.aiFoundryIdentitySeconds must be at least 60 seconds" >&2
+                exit 1
+              fi
+              echo "✅ AI Foundry identity wait override set to ${AI_FOUNDRY_WAIT}s"
+              echo "AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE=${AI_FOUNDRY_WAIT}" >> "$GITHUB_ENV"
+              echo "TF_VAR_ai_foundry_identity_wait_seconds=${AI_FOUNDRY_WAIT}" >> "$GITHUB_ENV"
+            fi
+
+            AI_SEARCH_WAIT=$(printf '%s' "${ADVANCED_OPTIONS_CANONICAL}" | jq -r '.waitOverrides.aiSearchIdentitySeconds // empty')
+            if [ -n "${AI_SEARCH_WAIT}" ]; then
+              if ! [[ "${AI_SEARCH_WAIT}" =~ ^[0-9]+$ ]]; then
+                echo "❌ waitOverrides.aiSearchIdentitySeconds must be a positive integer" >&2
+                exit 1
+              fi
+              if [ "${AI_SEARCH_WAIT}" -lt 60 ]; then
+                echo "❌ waitOverrides.aiSearchIdentitySeconds must be at least 60 seconds" >&2
+                exit 1
+              fi
+              echo "✅ AI Search identity wait override set to ${AI_SEARCH_WAIT}s"
+              echo "AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE=${AI_SEARCH_WAIT}" >> "$GITHUB_ENV"
+              echo "TF_VAR_ai_search_identity_wait_seconds=${AI_SEARCH_WAIT}" >> "$GITHUB_ENV"
+            fi
+
+            REPLACE_OVERRIDE=$(printf '%s' "${ADVANCED_OPTIONS_CANONICAL}" | jq -r '
+              (.replaceResources // empty) as $replace |
+              if $replace == "" then empty
+              elif ($replace | type) == "array" then
+                ($replace | map(select((. // "") != "")) | join(","))
+              elif ($replace | type) == "string" then
+                $replace
+              else
+                empty
+              end
+            ')
+            if [ -n "${REPLACE_OVERRIDE}" ]; then
+              echo "✅ Resource replacement list supplied via advanced options"
+              echo "REPLACE_RESOURCES=${REPLACE_OVERRIDE}" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "ℹ️ No advanced options JSON supplied"
+          fi
+
+          # Determine effective resource group name once and export for later steps
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            EFFECTIVE_RESOURCE_GROUP_NAME="${RESOURCE_GROUP_NAME}"
+          elif [ -n "${TF_VAR_resource_group_name:-}" ]; then
+            EFFECTIVE_RESOURCE_GROUP_NAME="${TF_VAR_resource_group_name}"
+          else
+            EFFECTIVE_RESOURCE_GROUP_NAME=""
+            if [ -n "${TF_VAR_FILE_ABS:-}" ] && [ -f "${TF_VAR_FILE_ABS}" ]; then
+              EFFECTIVE_RESOURCE_GROUP_NAME=$(grep -E '^\s*resource_group_name\s*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/' || true)
+            fi
+            if [ -z "${EFFECTIVE_RESOURCE_GROUP_NAME}" ]; then
+              EFFECTIVE_RESOURCE_GROUP_NAME="rg-ai-lz-tf-eastus2-dev-001"
+            fi
+          fi
+          echo "EFFECTIVE_RESOURCE_GROUP_NAME=${EFFECTIVE_RESOURCE_GROUP_NAME}" >> "$GITHUB_ENV"
+
+          # Determine effective primary location once for downstream scripts
+          if [ -n "${LOCATION}" ]; then
+            EFFECTIVE_PRIMARY_LOCATION="${LOCATION}"
+          elif [ -n "${TF_VAR_location:-}" ]; then
+            EFFECTIVE_PRIMARY_LOCATION="${TF_VAR_location}"
+          else
+            EFFECTIVE_PRIMARY_LOCATION=""
+            if [ -n "${TF_VAR_FILE_ABS:-}" ] && [ -f "${TF_VAR_FILE_ABS}" ]; then
+              EFFECTIVE_PRIMARY_LOCATION=$(grep -E '^\s*location\s*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/' || true)
+            fi
+            if [ -z "${EFFECTIVE_PRIMARY_LOCATION}" ]; then
+              EFFECTIVE_PRIMARY_LOCATION="eastus2"
+            fi
+          fi
+          echo "EFFECTIVE_PRIMARY_LOCATION=${EFFECTIVE_PRIMARY_LOCATION}" >> "$GITHUB_ENV"
+
+          echo "🎯 Action: ${TF_ACTION}"
+
+      - name: Parse deployment toggles from tfvars file
+        id: parse-toggles
+        run: |
+          set -euo pipefail
+          echo "📋 Parsing deployment toggles from tfvars file..."
+
+          # Track toggle keys in one place for easier maintenance
+          TOGGLE_KEYS=(
+            TOGGLE_AI_FOUNDRY
+            TOGGLE_FABRIC
+            TOGGLE_AI_SEARCH
+            TOGGLE_BOT_SERVICE
+            TOGGLE_LOGIC_APPS
+            TOGGLE_STORAGE
+            TOGGLE_KEYVAULT
+            TOGGLE_CONTAINER_REGISTRY
+            TOGGLE_CONTAINER_APPS
+            TOGGLE_COSMOS_DB
+            TOGGLE_APP_CONFIG
+            TOGGLE_API_MANAGEMENT
+            TOGGLE_LOG_ANALYTICS
+            TOGGLE_APP_INSIGHTS
+            TOGGLE_VM
+            TOGGLE_FIREWALL
+            TOGGLE_APP_GATEWAY
+          )
+
+          # Default all toggles to false; AI Foundry is always treated as enabled when template objects exist
+          declare -A TOGGLE_VALUES
+          for key in "${TOGGLE_KEYS[@]}"; do
+            TOGGLE_VALUES["${key}"]=false
+          done
+          TOGGLE_VALUES["TOGGLE_AI_FOUNDRY"]=true
+
+          if [ -n "${TF_VAR_FILE_ABS:-}" ] && [ -f "${TF_VAR_FILE_ABS}" ]; then
+            echo "📄 Reading toggles from: ${TF_VAR_FILE_ABS}"
+            python -m pip install --quiet python-hcl2 >/dev/null
+
+            python - > toggles-env.tmp <<'EOF'
+          import os
+          import hcl2
+
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          if not path:
+            raise SystemExit(0)
+
+          with open(path, 'r', encoding='utf-8') as fp:
+            data = hcl2.load(fp)
+
+          def read_bool(path):
+            node = data
+            for segment in path[:-1]:
+              node = node.get(segment) or {}
+            value = node.get(path[-1])
+            return bool(value) if isinstance(value, bool) else False
+
+          vm_build = read_bool(['buildvm_definition', 'deploy'])
+          vm_jump = read_bool(['jumpvm_definition', 'deploy'])
+
+          toggles = {
+            'TOGGLE_AI_FOUNDRY': True,
+            'TOGGLE_FABRIC': read_bool(['fabric_capacity_definition', 'deploy']),
+            'TOGGLE_AI_SEARCH': read_bool(['ks_ai_search_definition', 'deploy']),
+            'TOGGLE_BOT_SERVICE': read_bool(['bot_service_definition', 'deploy']),
+            'TOGGLE_LOGIC_APPS': read_bool(['logic_app_standard_plan_definition', 'deploy']),
+            'TOGGLE_STORAGE': read_bool(['genai_storage_account_definition', 'deploy']),
+            'TOGGLE_KEYVAULT': read_bool(['genai_key_vault_definition', 'deploy']),
+            'TOGGLE_CONTAINER_REGISTRY': read_bool(['genai_container_registry_definition', 'deploy']),
+            'TOGGLE_CONTAINER_APPS': read_bool(['container_app_environment_definition', 'deploy']),
+            'TOGGLE_COSMOS_DB': read_bool(['genai_cosmosdb_definition', 'deploy']),
+            'TOGGLE_APP_CONFIG': read_bool(['genai_app_configuration_definition', 'deploy']),
+            'TOGGLE_API_MANAGEMENT': read_bool(['apim_definition', 'deploy']),
+            'TOGGLE_LOG_ANALYTICS': read_bool(['law_definition', 'deploy']),
+            'TOGGLE_APP_INSIGHTS': read_bool(['app_insights_definitions', 'frontend', 'deploy']) or read_bool(['app_insights_definitions', 'backend', 'deploy']),
+            'TOGGLE_VM': vm_build or vm_jump,
+            'TOGGLE_FIREWALL': read_bool(['firewall_definition', 'deploy']),
+            'TOGGLE_APP_GATEWAY': read_bool(['app_gateway_definition', 'deploy']),
+          }
+
+          for key, value in toggles.items():
+            print(f"{key}={'true' if value else 'false'}")
+          EOF
+
+            if [ -s toggles-env.tmp ]; then
+              while IFS='=' read -r key value; do
+                [ -z "${key}" ] && continue
+                TOGGLE_VALUES["${key}"]="${value}"
+              done < toggles-env.tmp
+            fi
+            rm -f toggles-env.tmp
+
+            echo "✅ Deployment toggles parsed successfully"
+          else
+            echo "ℹ️  No tfvars file provided - verifying all resources as fallback"
+            for key in "${TOGGLE_KEYS[@]}"; do
+              TOGGLE_VALUES["${key}"]=true
+            done
+          fi
+
+          for key in "${TOGGLE_KEYS[@]}"; do
+            value="${TOGGLE_VALUES[${key}]}"
+            echo "${key}=${value}" >> "$GITHUB_ENV"
+            declare "${key}=${value}"
+          done
+          
+          echo ""
+          echo "📊 Deployment Toggle Summary:"
+          echo "  - AI Foundry: ${TOGGLE_AI_FOUNDRY}"
+          echo "  - Fabric Capacity: ${TOGGLE_FABRIC}"
+          echo "  - AI Search: ${TOGGLE_AI_SEARCH}"
+          echo "  - Bot Service: ${TOGGLE_BOT_SERVICE}"
+          echo "  - Logic Apps: ${TOGGLE_LOGIC_APPS}"
+          echo "  - Storage Account: ${TOGGLE_STORAGE}"
+          echo "  - Key Vault: ${TOGGLE_KEYVAULT}"
+          echo "  - Container Registry: ${TOGGLE_CONTAINER_REGISTRY}"
+          echo "  - Container Apps: ${TOGGLE_CONTAINER_APPS}"
+          echo "  - Cosmos DB: ${TOGGLE_COSMOS_DB}"
+          echo "  - App Configuration: ${TOGGLE_APP_CONFIG}"
+          echo "  - API Management: ${TOGGLE_API_MANAGEMENT}"
+          echo "  - Log Analytics: ${TOGGLE_LOG_ANALYTICS}"
+          echo "  - Application Insights: ${TOGGLE_APP_INSIGHTS}"
+          echo "  - Virtual Machines: ${TOGGLE_VM}"
+          echo "  - Firewall: ${TOGGLE_FIREWALL}"
+          echo "  - Application Gateway: ${TOGGLE_APP_GATEWAY}"
+
+      - name: Preflight - Detect Entra device hostname conflicts (JumpBox)
+        if: (inputs.action == 'plan' || inputs.action == 'apply')
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TF_VAR_FILE_ABS:-}" ] || [ ! -f "${TF_VAR_FILE_ABS}" ]; then
+            echo "ℹ️  No tfvars file found - skipping JumpBox hostname conflict preflight"
+            exit 0
+          fi
+
+          python -m pip install --quiet python-hcl2 >/dev/null
+
+          python - > jumpbox-preflight.env <<'EOF'
+          import os
+          import hcl2
+
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          with open(path, 'r', encoding='utf-8') as fp:
+            data = hcl2.load(fp)
+
+          jump = data.get('jumpvm_definition') or {}
+          deploy = bool(jump.get('deploy', False))
+          instance_count = jump.get('instance_count', 2)
+          try:
+            instance_count = int(instance_count)
+          except Exception:
+            instance_count = 2
+
+          version = data.get('soft_delete_suffix_version', '')
+          version = (version or '').strip()
+
+          print(f"JUMPVM_DEPLOY={'true' if deploy else 'false'}")
+          print(f"JUMPVM_INSTANCE_COUNT={instance_count}")
+          print(f"SOFT_DELETE_SUFFIX_VERSION={version}")
+          EOF
+
+          source jumpbox-preflight.env
+          rm -f jumpbox-preflight.env
+
+          if [ "${JUMPVM_DEPLOY}" != "true" ]; then
+            echo "⏭️  JumpBox VMSS disabled - skipping hostname conflict preflight"
+            exit 0
+          fi
+
+          # Compute same prefix logic used by Terraform:
+          # - If soft_delete_suffix_version is empty -> 'jumpvm'
+          # - Else prefix is 'jump' + version, lowercased, hyphens removed, truncated to 9 chars
+          if [ -z "${SOFT_DELETE_SUFFIX_VERSION}" ]; then
+            PREFIX="jumpvm"
+          else
+            PREFIX=$(echo "jump${SOFT_DELETE_SUFFIX_VERSION}" | tr '[:upper:]' '[:lower:]' | tr -d '-')
+            PREFIX=${PREFIX:0:9}
+          fi
+
+          echo "🔍 Checking Entra device name conflicts for VMSS prefix: ${PREFIX}"
+          echo "   Instance count: ${JUMPVM_INSTANCE_COUNT}"
+          echo ""
+
+          # If Graph/Entra permissions are missing, do not block deployment (warn only)
+          if ! az ad device list --query "[].id" -o tsv 1>/dev/null 2>/dev/null; then
+            echo "⚠️  Unable to query Entra devices with current credentials/permissions."
+            echo "   Skipping preflight hostname conflict check (deployment may still fail later)."
+            exit 0
+          fi
+
+          MAX_CHECK=${JUMPVM_INSTANCE_COUNT}
+          if ! [[ "${MAX_CHECK}" =~ ^[0-9]+$ ]]; then
+            MAX_CHECK=2
+          fi
+          if [ "${MAX_CHECK}" -gt 10 ]; then
+            MAX_CHECK=10
+          fi
+
+          CONFLICTS=0
+          AZ_FILTER_FAILED=false
+          for ((i=0; i<MAX_CHECK; i++)); do
+            HOSTNAME=$(printf "%s%06d" "${PREFIX}" "${i}")
+            COUNT=$(az ad device list --filter "displayName eq '${HOSTNAME}'" --query "length([])" -o tsv 2>/dev/null || echo "")
+            if ! [[ "${COUNT}" =~ ^[0-9]+$ ]]; then
+              AZ_FILTER_FAILED=true
+              break
+            fi
+            if [ "${COUNT}" != "0" ]; then
+              echo "❌ Conflict detected: Entra device already exists with hostname '${HOSTNAME}'"
+              CONFLICTS=$((CONFLICTS + 1))
+            fi
+          done
+
+          if [ "${AZ_FILTER_FAILED}" = true ]; then
+            echo "⚠️  Entra device query failed during filtered lookup (likely permission limitation)."
+            echo "   Skipping preflight hostname conflict check (deployment may still fail later)."
+            exit 0
+          fi
+
+          if [ "${CONFLICTS}" -gt 0 ]; then
+            echo ""
+            echo "❌ Preflight failed: Entra hostname conflict(s) will cause AADLoginForWindows join failures."
+            echo "Remediation options:"
+            echo "  1) Delete the stale device object(s) in Entra ID (Devices → All devices), OR"
+            echo "  2) Increment soft_delete_suffix_version in your tfvars (e.g., v10 → v11) and rerun."
+            echo ""
+            exit 1
+          fi
+
+          echo "✅ No Entra hostname conflicts detected in the first ${MAX_CHECK} instance name(s)."
+
+      - name: Parse SKU metadata from tfvars (optional)
+        if: env.TF_VAR_FILE_ABS != ''
+        run: |
+          set -euo pipefail
+          if [ ! -f "${TF_VAR_FILE_ABS}" ]; then
+            echo "ℹ️ TF_VAR_FILE_ABS not found - skipping SKU metadata parsing"
+            exit 0
+          fi
+
+          echo "📦 Installing python-hcl2 for tfvars parsing..."
+          python -m pip install --quiet python-hcl2 >/dev/null
+
+          python - > sku-env.tmp <<'EOF'
+          import os
+          import hcl2
+
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          if not path:
+            raise SystemExit(0)
+
+          with open(path, 'r', encoding='utf-8') as fp:
+            data = hcl2.load(fp)
+
+          def emit(key, value):
+            if value:
+              print(f"{key}={value}")
+
+          ai_search = data.get('ks_ai_search_definition') or {}
+          emit('AI_SEARCH_SKU', ai_search.get('sku'))
+
+          ai_foundry = data.get('ai_foundry_definition') or {}
+          storage_account = ai_foundry.get('storage_account') or {}
+          emit('STORAGE_ACCOUNT_SKU', storage_account.get('sku_name'))
+
+          logic_app = data.get('logic_app_standard_plan_definition') or {}
+          sku = logic_app.get('sku') or {}
+          emit('LOGIC_APP_PLAN_SKU', sku.get('name'))
+
+          bot_service = data.get('bot_service_definition') or {}
+          sku = bot_service.get('sku') or {}
+          emit('BOT_SERVICE_SKU', sku.get('name'))
+          EOF
+
+          if [ -s sku-env.tmp ]; then
+            cat sku-env.tmp >> "$GITHUB_ENV"
+            echo "✅ SKU metadata exported for verification"
+          else
+            echo "ℹ️ No SKU metadata detected in tfvars file"
+          fi
+
+          rm -f sku-env.tmp
+
+      - name: Validate Bot Service App ID (existence and conflict check)
+        if: env.TOGGLE_BOT_SERVICE == 'true' && (inputs.action == 'plan' || inputs.action == 'apply')
+        run: |
+          set -euo pipefail
+          
+          echo "🔍 Validating Bot Service App ID configuration..."
+          
+          # Parse msa_app_id from tfvars file
+          if [ -z "${TF_VAR_FILE_ABS:-}" ] || [ ! -f "${TF_VAR_FILE_ABS}" ]; then
+            echo "⚠️  No tfvars file found, skipping Bot Service App ID validation"
+            exit 0
+          fi
+          
+          # Extract msa_app_id using python-hcl2
+          BOT_APP_ID=$(python - <<'PYEOF'
+          import os
+          import hcl2
+          
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          try:
+            with open(path, 'r', encoding='utf-8') as fp:
+              data = hcl2.load(fp)
+            
+            bot_service = data.get('bot_service_definition') or {}
+            app_id = bot_service.get('msa_app_id')
+            
+            if app_id:
+              print(app_id)
+          except Exception:
+            pass
+          PYEOF
+          )
+          
+          if [ -z "${BOT_APP_ID}" ]; then
+            echo "⚠️  No Bot Service App ID configured in tfvars, skipping validation"
+            echo "   Note: msa_app_id is required when deploying Bot Service"
+            exit 0
+          fi
+          
+          echo "📋 Validating App ID: ${BOT_APP_ID}"
+          
+          # Requirement 1: Validate App ID exists as service principal
+          echo "   → Checking if App ID exists in Microsoft Entra ID..."
+          SP_RESULT=$(az ad sp list --filter "appId eq '${BOT_APP_ID}'" --query '[].id' --output json 2>&1)
+          SP_EXIT_CODE=$?
+          
+          if [ ${SP_EXIT_CODE} -ne 0 ]; then
+            echo "❌ VALIDATION FAILED: Azure CLI query error"
+            echo "   ${SP_RESULT}"
+            exit 1
+          fi
+          
+          SP_COUNT=$(echo "${SP_RESULT}" | jq '. | length' 2>/dev/null || echo "0")
+          
+          if [ "${SP_COUNT}" -eq 0 ]; then
+            echo "❌ VALIDATION FAILED: App ID does not exist in tenant"
+            echo ""
+            echo "   The configured msa_app_id '${BOT_APP_ID}' does not exist as a service principal"
+            echo "   in the current Microsoft Entra ID tenant."
+            echo ""
+            echo "   Resolution Steps:"
+            echo "   1. Create app registration:"
+            echo "      az ad app create --display-name 'ai-lz-bot-app-${EFFECTIVE_RESOURCE_GROUP_NAME}' --sign-in-audience 'AzureADMyOrg'"
+            echo "   2. Create service principal:"
+            echo "      az ad sp create --id '${BOT_APP_ID}'"
+            echo "   3. Update tfvars with the correct App ID"
+            echo "   4. Re-run the workflow"
+            echo ""
+            exit 1
+          fi
+          
+          SP_ID=$(echo "${SP_RESULT}" | jq -r '.[0]' 2>/dev/null)
+          echo "   ✅ App ID exists in tenant (Service Principal: ${SP_ID})"
+          
+          # Requirement 2: Validate App ID is not already in use by another Bot Service
+          echo "   → Checking if App ID is already in use by existing Bot Service..."
+          
+          # Parse expected bot name from tfvars to identify if this is an incremental deployment
+          EXPECTED_BOT_NAME=$(python - <<'PYEOF'
+          import os
+          import hcl2
+          
+          path = os.environ.get('TF_VAR_FILE_ABS')
+          try:
+            with open(path, 'r', encoding='utf-8') as fp:
+              data = hcl2.load(fp)
+            
+            # Check if explicit name override exists
+            bot_service = data.get('bot_service_definition') or {}
+            bot_name = bot_service.get('name')
+            
+            if bot_name:
+              print(bot_name)
+            else:
+              # Construct expected name using CAF pattern: bot-<component>-<workload>-<environment>-<instance>-<version>-<region>-<random>
+              # Example: bot-bots-ailz-int-1-8-eus2-001
+              caf_config = data.get('caf_naming_configuration') or {}
+              caf_global = caf_config.get('global') or {}
+              
+              component = 'bots'  # Fixed component for bot service
+              workload = caf_global.get('workload', 'ailz')
+              environment = caf_global.get('environment', 'dev')
+              instance = caf_global.get('instance', '001')
+              version = caf_global.get('version', '1-0')
+              
+              # Extract region abbreviation from location or use default
+              location = data.get('location', 'eastus2')
+              # Simple region abbreviation mapping
+              region_map = {
+                'eastus': 'eus', 'eastus2': 'eus2', 'westus': 'wus', 'westus2': 'wus2',
+                'centralus': 'cus', 'northcentralus': 'ncus', 'southcentralus': 'scus',
+                'westcentralus': 'wcus', 'northeurope': 'neu', 'westeurope': 'weu'
+              }
+              region_abbr = region_map.get(location.lower(), 'eus2')
+              
+              # Format: bot-<component>-<workload>-<environment>-<version>-<region>-<instance>
+              # Matches Terraform CAF pattern: [abbreviation, component, workload, environment, version, location_code, instance]
+              constructed_name = f"bot-{component}-{workload}-{environment}-{version.replace('.', '-')}-{region_abbr}-{instance}"
+              print(constructed_name)
+          except Exception as e:
+            # Fallback - will skip name-based filtering
+            pass
+          PYEOF
+          )
+          
+          # Get expected resource group name for comparison
+          EXPECTED_RG="${EFFECTIVE_RESOURCE_GROUP_NAME:-}"
+          
+          if [ -n "${EXPECTED_BOT_NAME}" ]; then
+            echo "   📋 Expected Bot Service name: ${EXPECTED_BOT_NAME}"
+          fi
+          
+          if [ -n "${EXPECTED_RG}" ]; then
+            echo "   📋 Expected Resource Group: ${EXPECTED_RG}"
+          fi
+          
+          # Query all bot services in subscription
+          BOT_SERVICES=$(az rest --method get \
+            --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.BotService/botServices?api-version=2022-09-15" \
+            --query "value[?properties.msaAppId=='${BOT_APP_ID}'].[name,id,properties.msaAppId]" \
+            --output json 2>&1)
+          BOT_EXIT_CODE=$?
+          
+          if [ ${BOT_EXIT_CODE} -ne 0 ]; then
+            echo "⚠️  Could not query existing Bot Services (may not have permissions)"
+            echo "   Proceeding with caution - Terraform will catch conflicts during apply"
+          else
+            BOT_COUNT=$(echo "${BOT_SERVICES}" | jq '. | length' 2>/dev/null || echo "0")
+            
+            if [ "${BOT_COUNT}" -gt 0 ]; then
+              # Check if any of the bots are outside our target resource group or have different names
+              CONFLICT_DETECTED=false
+              CONFLICTING_BOTS=""
+              
+              while IFS=$'\t' read -r BOT_NAME BOT_ID; do
+                # Extract resource group from resource ID
+                BOT_RG=$(echo "${BOT_ID}" | sed -n 's|.*/resourceGroups/\([^/]*\)/.*|\1|p')
+                
+                # Check if this is the same bot we're deploying (same RG and same name)
+                if [ -n "${EXPECTED_RG}" ] && [ -n "${EXPECTED_BOT_NAME}" ]; then
+                  if [ "${BOT_RG}" = "${EXPECTED_RG}" ] && [ "${BOT_NAME}" = "${EXPECTED_BOT_NAME}" ]; then
+                    echo "   ℹ️  Found existing bot in target resource group (incremental deployment)"
+                    echo "      Bot: ${BOT_NAME}"
+                    echo "      Resource Group: ${BOT_RG}"
+                    continue  # Skip - this is our bot, not a conflict
+                  fi
+                  
+                  # Also allow if bot NAME matches but RG is different (cross-RG migration/rename scenario)
+                  if [ "${BOT_NAME}" = "${EXPECTED_BOT_NAME}" ]; then
+                    echo "   ℹ️  Found bot with matching name in different resource group (cross-RG deployment)"
+                    echo "      Bot: ${BOT_NAME}"
+                    echo "      Current RG: ${BOT_RG}"
+                    echo "      Target RG: ${EXPECTED_RG}"
+                    echo "      ⚠️  Terraform will handle state import/migration"
+                    continue  # Skip - same bot name, allow Terraform to handle it
+                  fi
+                fi
+                
+                # This is a conflict - different bot using the same App ID
+                CONFLICT_DETECTED=true
+                CONFLICTING_BOTS="${CONFLICTING_BOTS}   - Bot: ${BOT_NAME}\n     Resource Group: ${BOT_RG}\n     Resource ID: ${BOT_ID}\n"
+              done < <(echo "${BOT_SERVICES}" | jq -r '.[] | "\(.[0])\t\(.[1])"' 2>/dev/null)
+              
+              if [ "${CONFLICT_DETECTED}" = "true" ]; then
+                echo "❌ VALIDATION FAILED: App ID is already in use by OTHER Bot Service(s)"
+                echo ""
+                echo "   The App ID '${BOT_APP_ID}' is already registered to the following Bot Service(s)"
+                echo "   in different resource groups or with different names:"
+                echo -e "${CONFLICTING_BOTS}"
+                echo "   Resolution Steps:"
+                echo "   1. If you intend to use an existing bot from a different resource group:"
+                echo "      bot_service_definition.existing_resource_id = \"<resource-id-from-above>\""
+                echo "      bot_service_definition.deploy = false"
+                echo ""
+                echo "   2. If you need a new bot, create a new App ID:"
+                echo "      az ad app create --display-name 'ai-lz-bot-app-new' --sign-in-audience 'AzureADMyOrg'"
+                echo "      az ad sp create --id '<new-app-id>'"
+                echo "      # Update tfvars with new App ID"
+                echo ""
+                exit 1
+              fi
+              
+              echo "   ✅ App ID is in use by target bot (incremental deployment allowed)"
+            else
+              echo "   ✅ App ID is available (not in use by any existing Bot Service)"
+            fi
+          fi
+          
+          echo ""
+          echo "✅ Bot Service App ID validation passed"
+
+      - name: Verify resource and SKU availability in target region
+        run: |
+          set -euo pipefail
+          VERIFICATION_FAILED=false
+          MISSING_RESOURCES=""
+
+          normalize_location() {
+            echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'
+          }
+
+          provider_supports_location() {
+            local namespace="$1"
+            local resource_type="$2"
+            local target_normalized
+            target_normalized=$(normalize_location "$3")
+
+            local locations
+            if ! locations=$(az provider show --namespace "$namespace" --query "resourceTypes[?resourceType=='${resource_type}'].locations[]" -o tsv 2>/dev/null); then
+              return 2
+            fi
+
+            while IFS= read -r location; do
+              [ -z "$location" ] && continue
+              if [ "$(normalize_location "$location")" = "$target_normalized" ]; then
+                return 0
+              fi
+            done <<< "$locations"
+
+            return 1
+          }
+
+          check_provider_location() {
+            local namespace="$1"
+            local resource_type="$2"
+            local label="$3"
+            local location="$4"
+
+            if provider_supports_location "$namespace" "$resource_type" "$location"; then
+              echo "✅ ${label} supported in ${location}"
+              return 0
+            fi
+
+            local status=$?
+            if [ "$status" -eq 2 ]; then
+              echo "⚠️  Unable to query ${label} availability (provider metadata unavailable)"
+              return 2
+            fi
+
+            echo "❌ ${label} NOT supported in ${location}"
+            VERIFICATION_FAILED=true
+            MISSING_RESOURCES="${MISSING_RESOURCES}\n  - ${label}"
+            return 1
+          }
+
+          echo "🔍 Verifying Azure resource and SKU availability in deployment region..."
+          echo "ℹ️  Only verifying resources enabled via deployment toggles"
+
+          check_sku_availability() {
+            local namespace="$1"
+            local sku_value="$2"
+            local location="$3"
+            local label="$4"
+            local api_version="$5"
+
+            if [ -z "${sku_value}" ]; then
+              echo "   ℹ️  No SKU configured for ${label}; skipping SKU validation"
+              return
+            fi
+
+            local normalized_location
+            normalized_location=$(normalize_location "${location}")
+
+            echo "   🔎 Checking SKU ${sku_value} availability for ${label}..."
+            local response
+            if ! response=$(az rest --method get \
+                --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/${namespace}/skus?api-version=${api_version}" \
+                --output json 2>/dev/null); then
+              echo "   ⚠️  Unable to query SKU availability for ${label}; skipping detailed SKU check"
+              return
+            fi
+
+            if ! echo "${response}" | jq -e --arg sku "${sku_value}" '.value[] | select((.name | ascii_downcase) == ($sku | ascii_downcase))' >/dev/null; then
+              echo "   ⚠️  SKU ${sku_value} not found in provider metadata; skipping strict validation"
+              return
+            fi
+
+            if echo "${response}" | jq -e --arg sku "${sku_value}" --arg loc "${normalized_location}" \
+              '.value[]
+                | select((.name | ascii_downcase) == ($sku | ascii_downcase))
+                | (.locations // [])[]
+                | (ascii_downcase | gsub("\\s";""))
+                | select(. == $loc)' >/dev/null; then
+              echo "   ✅ SKU ${sku_value} available in ${location}"
+            else
+              local location_count
+              location_count=$(echo "${response}" | jq -r --arg sku "${sku_value}" \
+                '(.value[]
+                    | select((.name | ascii_downcase) == ($sku | ascii_downcase))
+                    | (.locations // []))
+                 | length' 2>/dev/null || echo "0")
+
+              if [ "${location_count}" = "0" ]; then
+                echo "   ⚠️  Provider metadata for SKU ${sku_value} does not list per-region availability; skipping strict validation"
+              else
+                echo "   ❌ SKU ${sku_value} NOT available in ${location}"
+                VERIFICATION_FAILED=true
+                MISSING_RESOURCES="${MISSING_RESOURCES}\n  - ${label} SKU ${sku_value} unavailable in ${location}"
+              fi
+            fi
+          }
+          
+          # Use the effective primary location determined in previous step
+          DEPLOY_LOCATION="${EFFECTIVE_PRIMARY_LOCATION}"
+          echo "📍 Target deployment region: ${DEPLOY_LOCATION}"
+          
+          # 1. Verify Azure AI Foundry (Cognitive Services) availability
+          if [ "${TOGGLE_AI_FOUNDRY}" = "true" ]; then
+            echo ""
+            echo "🧠 Checking Azure AI Foundry (Cognitive Services) availability..."
+            if check_provider_location "Microsoft.CognitiveServices" "accounts" "Azure AI Foundry (Microsoft.CognitiveServices)" "${DEPLOY_LOCATION}"; then
+              # Check for embedding model support (text-embedding-3-large)
+              echo "    Verifying embedding model support..."
+              # NOTE: Use 'az cognitiveservices model list' (region catalog) NOT 'az cognitiveservices account list-models' (requires existing account)
+              EMBEDDING_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='text-embedding-3-large'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${EMBEDDING_MODELS}" ]; then
+                echo "   ✅ Embedding model text-embedding-3-large supported"
+              else
+                echo "   ⚠️  WARNING: Embedding model text-embedding-3-large may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+
+              # Check for gpt-4.1 model support
+              echo "    Verifying LLM model (gpt-4.1) support..."
+              GPT41_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='gpt-4.1'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${GPT41_MODELS}" ]; then
+                echo "   ✅ LLM model gpt-4.1 supported"
+              else
+                echo "   ⚠️  WARNING: LLM model gpt-4.1 may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+
+              # Check for gpt-5.2 model support
+              echo "    Verifying LLM model (gpt-5.2) support..."
+              GPT52_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='gpt-5.2'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${GPT52_MODELS}" ]; then
+                echo "   ✅ LLM model gpt-5.2 supported"
+              else
+                echo "   ⚠️  WARNING: LLM model gpt-5.2 may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure AI Foundry verification (disabled in deployment toggles)"
+          fi
+          
+          # 2. Verify Microsoft Fabric Capacity availability
+          if [ "${TOGGLE_FABRIC}" = "true" ]; then
+            echo ""
+            echo "🏗️  Checking Microsoft Fabric Capacity availability..."
+            FABRIC_LOCATION="${TF_VAR_fabric_capacity_location:-$DEPLOY_LOCATION}"
+            if ! check_provider_location "Microsoft.Fabric" "capacities" "Microsoft Fabric Capacity" "${FABRIC_LOCATION}"; then
+              echo "   Fabric has limited regional availability - verify deployment parameters"
+              echo "   Supported regions: eastus, eastus2, westus, westus2, northeurope, westeurope, etc."
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Microsoft Fabric Capacity verification (disabled in deployment toggles)"
+          fi
+          
+          # 3. Verify Azure AI Search availability
+          if [ "${TOGGLE_AI_SEARCH}" = "true" ]; then
+            echo ""
+            echo "🔎 Checking Azure AI Search availability..."
+            if check_provider_location "Microsoft.Search" "searchServices" "Azure AI Search (Microsoft.Search)" "${DEPLOY_LOCATION}"; then
+              check_sku_availability "Microsoft.Search" "${AI_SEARCH_SKU:-}" "${DEPLOY_LOCATION}" "Azure AI Search" "2023-11-01-preview"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure AI Search verification (disabled in deployment toggles)"
+          fi
+          
+          # 4. Azure Bot Service availability (global service)
+          if [ "${TOGGLE_BOT_SERVICE}" = "true" ]; then
+            echo ""
+            echo "🤖 Azure Bot Service uses global (multi-geo) deployment and does not expose regional availability metadata."
+            echo "   Skipping regional verification to avoid false negatives."
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Bot Service verification (disabled in deployment toggles)"
+          fi
+          
+          # 5. Verify Logic Apps (Microsoft.Web) availability
+          if [ "${TOGGLE_LOGIC_APPS}" = "true" ]; then
+            echo ""
+            echo "⚡ Checking Azure Logic Apps availability..."
+            check_provider_location "Microsoft.Web" "serverfarms" "Azure Logic Apps (Microsoft.Web/serverfarms)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Logic Apps verification (disabled in deployment toggles)"
+          fi
+          
+          # 6. Verify Azure Storage Accounts availability
+          if [ "${TOGGLE_STORAGE}" = "true" ]; then
+            echo ""
+            echo "💾 Checking Azure Storage Accounts availability..."
+            if check_provider_location "Microsoft.Storage" "storageAccounts" "Azure Storage Accounts (Microsoft.Storage)" "${DEPLOY_LOCATION}"; then
+              check_sku_availability "Microsoft.Storage" "${STORAGE_ACCOUNT_SKU:-}" "${DEPLOY_LOCATION}" "Azure Storage Accounts" "2023-01-01"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Storage Accounts verification (disabled in deployment toggles)"
+          fi
+          
+          # 7. Verify Azure Key Vault availability
+          if [ "${TOGGLE_KEYVAULT}" = "true" ]; then
+            echo ""
+            echo "🔐 Checking Azure Key Vault availability..."
+            check_provider_location "Microsoft.KeyVault" "vaults" "Azure Key Vault (Microsoft.KeyVault)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Key Vault verification (disabled in deployment toggles)"
+          fi
+          
+          # 8. Verify Azure Container Registry availability
+          if [ "${TOGGLE_CONTAINER_REGISTRY}" = "true" ]; then
+            echo ""
+            echo "📦 Checking Azure Container Registry availability..."
+            check_provider_location "Microsoft.ContainerRegistry" "registries" "Azure Container Registry (Microsoft.ContainerRegistry)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Container Registry verification (disabled in deployment toggles)"
+          fi
+          
+          # 9. Verify Azure Container Apps availability
+          if [ "${TOGGLE_CONTAINER_APPS}" = "true" ]; then
+            echo ""
+            echo "🐳 Checking Azure Container Apps availability..."
+            check_provider_location "Microsoft.App" "managedEnvironments" "Azure Container Apps (Microsoft.App)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Container Apps verification (disabled in deployment toggles)"
+          fi
+          
+          # 10. Verify Azure Cosmos DB availability
+          if [ "${TOGGLE_COSMOS_DB}" = "true" ]; then
+            echo ""
+            echo "🌍 Checking Azure Cosmos DB availability..."
+            check_provider_location "Microsoft.DocumentDB" "databaseAccounts" "Azure Cosmos DB (Microsoft.DocumentDB)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Cosmos DB verification (disabled in deployment toggles)"
+          fi
+          
+          # 11. Verify Azure App Configuration availability
+          if [ "${TOGGLE_APP_CONFIG}" = "true" ]; then
+            echo ""
+            echo "⚙️  Checking Azure App Configuration availability..."
+            check_provider_location "Microsoft.AppConfiguration" "configurationStores" "Azure App Configuration (Microsoft.AppConfiguration)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure App Configuration verification (disabled in deployment toggles)"
+          fi
+          
+          # 12. Verify Azure API Management availability
+          if [ "${TOGGLE_API_MANAGEMENT}" = "true" ]; then
+            echo ""
+            echo "🌐 Checking Azure API Management availability..."
+            check_provider_location "Microsoft.ApiManagement" "service" "Azure API Management (Microsoft.ApiManagement)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure API Management verification (disabled in deployment toggles)"
+          fi
+          
+          # 13. Verify Log Analytics Workspace availability
+          if [ "${TOGGLE_LOG_ANALYTICS}" = "true" ]; then
+            echo ""
+            echo "📊 Checking Log Analytics Workspace availability..."
+            check_provider_location "Microsoft.OperationalInsights" "workspaces" "Log Analytics Workspace (Microsoft.OperationalInsights)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Log Analytics Workspace verification (disabled in deployment toggles)"
+          fi
+          
+          # 14. Verify Application Insights availability
+          if [ "${TOGGLE_APP_INSIGHTS}" = "true" ]; then
+            echo ""
+            echo "📈 Checking Application Insights availability..."
+            check_provider_location "Microsoft.Insights" "components" "Application Insights (Microsoft.Insights)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Application Insights verification (disabled in deployment toggles)"
+          fi
+          
+          # 15. Verify Virtual Machines (Compute) availability and JumpBox VM SKU
+          if [ "${TOGGLE_VM}" = "true" ]; then
+            echo ""
+            echo "🖥️  Checking Virtual Machines availability..."
+            check_provider_location "Microsoft.Compute" "virtualMachines" "Virtual Machines (Microsoft.Compute)" "${DEPLOY_LOCATION}"
+            
+            # Determine JumpBox SKU to validate (workflow input takes precedence over tfvars)
+            EFFECTIVE_JUMPBOX_SKU="${JUMPBOX_SKU:-}"
+            if [ -z "${EFFECTIVE_JUMPBOX_SKU}" ] && [ -n "${TF_VAR_FILE_ABS:-}" ] && [ -f "${TF_VAR_FILE_ABS}" ]; then
+              echo "   ℹ️  No JumpBox SKU workflow input provided, parsing from tfvars file..."
+              EFFECTIVE_JUMPBOX_SKU=$(grep -A 5 'jumpvm_definition' "${TF_VAR_FILE_ABS}" | grep -E '^\s*sku\s*=' | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/' || echo "")
+            fi
+            
+            # Verify JumpBox VM SKU availability
+            if [ -n "${EFFECTIVE_JUMPBOX_SKU}" ]; then
+              echo "   → Verifying JumpBox VM SKU: ${EFFECTIVE_JUMPBOX_SKU}"
+              
+              # Get SKU details WITHOUT zone filtering (zone filter excludes SKUs with any restricted zones)
+              SKU_CHECK_RESULT=$(az vm list-skus \
+                --location "${DEPLOY_LOCATION}" \
+                --size "${EFFECTIVE_JUMPBOX_SKU}" \
+                --query "[?name=='${EFFECTIVE_JUMPBOX_SKU}'].{Name:name, Zones:locationInfo[0].zones, Restrictions:restrictions}" \
+                --output json 2>/dev/null || echo "[]")
+              
+              if [ "${SKU_CHECK_RESULT}" = "[]" ] || [ -z "${SKU_CHECK_RESULT}" ]; then
+                echo "   ❌ SKU ${EFFECTIVE_JUMPBOX_SKU} is not available in ${DEPLOY_LOCATION}"
+                MISSING_RESOURCES="${MISSING_RESOURCES}\n   - JumpBox VM SKU ${EFFECTIVE_JUMPBOX_SKU} (${DEPLOY_LOCATION} capacity restrictions)"
+                VERIFICATION_FAILED=true
+              else
+                # Get all zones supported by the SKU
+                ALL_ZONES=$(echo "${SKU_CHECK_RESULT}" | jq -r '.[0].Zones // [] | join(", ")' 2>/dev/null)
+                
+                # Check for zone-specific restrictions AND capacity restrictions
+                RESTRICTIONS=$(echo "${SKU_CHECK_RESULT}" | jq -r '.[0].Restrictions // []' 2>/dev/null)
+                RESTRICTED_ZONES=$(echo "${RESTRICTIONS}" | jq -r '[.[] | select(.type=="Zone") | .restrictionInfo.zones] | flatten | unique | join(", ")' 2>/dev/null)
+                
+                # Check for Location-level capacity restrictions (these cause SkuNotAvailable errors)
+                LOCATION_RESTRICTIONS=$(echo "${RESTRICTIONS}" | jq -r '[.[] | select(.type=="Location")] | length' 2>/dev/null)
+                
+                if [ "${LOCATION_RESTRICTIONS}" != "0" ] && [ "${LOCATION_RESTRICTIONS}" != "null" ]; then
+                  echo "   ❌ SKU ${EFFECTIVE_JUMPBOX_SKU} has LOCATION capacity restrictions in ${DEPLOY_LOCATION}"
+                  echo "   ℹ️  This SKU will fail deployment with SkuNotAvailable error"
+                  MISSING_RESOURCES="${MISSING_RESOURCES}\n   - JumpBox VM SKU ${EFFECTIVE_JUMPBOX_SKU} (${DEPLOY_LOCATION} location-level capacity restrictions)"
+                  VERIFICATION_FAILED=true
+                elif [ -n "${RESTRICTED_ZONES}" ] && [ "${RESTRICTED_ZONES}" != "null" ]; then
+                  echo "   ⚠️  SKU ${EFFECTIVE_JUMPBOX_SKU} has zone restrictions in ${DEPLOY_LOCATION}"
+                  echo "   ℹ️  Supported zones: ${ALL_ZONES}"
+                  echo "   ℹ️  Restricted zones: ${RESTRICTED_ZONES}"
+                  echo "   ✅ Deployment will use available zones only (Zone restrictions handled by tfvars configuration)"
+                else
+                  echo "   ✅ SKU ${EFFECTIVE_JUMPBOX_SKU} is available in all zones: ${ALL_ZONES:-"none (non-zonal)"}"
+                fi
+              fi
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Virtual Machines verification (disabled in deployment toggles)"
+          fi
+          
+          # 16. Verify Azure Firewall availability
+          if [ "${TOGGLE_FIREWALL}" = "true" ]; then
+            echo ""
+            echo "🛡️  Checking Azure Firewall availability..."
+            check_provider_location "Microsoft.Network" "azureFirewalls" "Azure Firewall (Microsoft.Network/azureFirewalls)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Firewall verification (disabled in deployment toggles)"
+          fi
+          
+          # 17. Verify Application Gateway availability
+          if [ "${TOGGLE_APP_GATEWAY}" = "true" ]; then
+            echo ""
+            echo "🚪 Checking Application Gateway availability..."
+            check_provider_location "Microsoft.Network" "applicationGateways" "Application Gateway (Microsoft.Network/applicationGateways)" "${DEPLOY_LOCATION}"
+          else
+            echo ""
+            echo "⏭️  Skipping Application Gateway verification (disabled in deployment toggles)"
+          fi
+          
+          # Final verification result
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          if [ "${VERIFICATION_FAILED}" = true ]; then
+            echo "❌ RESOURCE AVAILABILITY VERIFICATION FAILED"
+            echo ""
+            echo "The following critical resources are NOT available in region: ${DEPLOY_LOCATION}"
+            echo -e "${MISSING_RESOURCES}"
+            echo ""
+            echo "🔧 Recommended Actions:"
+            echo "  1. Choose a different deployment region with full service availability"
+            echo "  2. Common regions with broad support: eastus, eastus2, westus, westus2, westeurope"
+            echo "  3. Check Azure region availability: https://azure.microsoft.com/en-us/explore/global-infrastructure/products-by-region/"
+            echo "  4. Update your tfvars file or workflow inputs with a supported region"
+            echo "═══════════════════════════════════════════════════════════════"
+            exit 1
+          else
+            echo "✅ RESOURCE AVAILABILITY VERIFICATION PASSED"
+            echo "All critical Azure services are available in region: ${DEPLOY_LOCATION}"
+            echo "═══════════════════════════════════════════════════════════════"
+          fi
+
+      - name: Pre-clean - Remove resources with uppercase naming (case-sensitivity fix)
+        if: inputs.action == 'apply' || inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          echo "🧹 Removing legacy resources with uppercase naming to fix case-sensitivity issues..."
+
+          # Determine resource group name
+          RESOURCE_GROUP_NAME="${EFFECTIVE_RESOURCE_GROUP_NAME:-}"
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Effective resource group name could not be determined" >&2
+            exit 1
+          fi
+          echo "🔎 Resource Group: ${RESOURCE_GROUP_NAME}"
+
+          # Determine fallback location for CLI-based purge operations
+          LOCATION_FALLBACK="eastus2"
+          if [ -n "${EFFECTIVE_PRIMARY_LOCATION:-}" ]; then
+            LOCATION_FALLBACK="${EFFECTIVE_PRIMARY_LOCATION}"
+          elif [ -n "${TF_VAR_FILE_ABS:-}" ] && [ -f "${TF_VAR_FILE_ABS}" ]; then
+            LOCATION_FROM_TFVARS=$(grep -E '^[[:space:]]*location[[:space:]]*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/' || true)
+            if [ -n "${LOCATION_FROM_TFVARS}" ]; then
+              LOCATION_FALLBACK="${LOCATION_FROM_TFVARS}"
+            fi
+          fi
+          LOCATION_FALLBACK=$(echo "${LOCATION_FALLBACK}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+
+
+          # Check if resource group exists
+          if ! az group show --name "${RESOURCE_GROUP_NAME}" &>/dev/null; then
+            echo "ℹ️ Resource group does not exist yet - first deployment, skipping cleanup"
+            exit 0
+          fi
+
+          RESOURCES_DELETED=false
+
+          # Find and delete ALL NSGs with uppercase patterns (any NSG starting with uppercase letters)
+          echo "🔍 Searching for NSGs with uppercase naming patterns..."
+          # Match NSGs that start with uppercase patterns like NSG-, Nsg-, NSG, etc.
+          UPPERCASE_NSGS=$(az network nsg list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?starts_with(upper(name), 'NSG-') && name != lower(name)].name" -o tsv 2>/dev/null || true)
+          
+          if [ -n "${UPPERCASE_NSGS}" ]; then
+            echo "⚠️ Found NSGs with uppercase naming causing case-sensitivity conflicts:"
+            echo "${UPPERCASE_NSGS}"
+            for NSG_NAME in ${UPPERCASE_NSGS}; do
+              echo "🗑️ Deleting uppercase NSG: ${NSG_NAME}"
+              if az network nsg delete --resource-group "${RESOURCE_GROUP_NAME}" --name "${NSG_NAME}" --yes 2>/dev/null; then
+                echo "✅ Successfully deleted NSG: ${NSG_NAME}"
+                RESOURCES_DELETED=true
+              else
+                echo "⚠️ Failed to delete NSG: ${NSG_NAME} (may be in use or already deleted)"
+              fi
+            done
+          else
+            echo "✅ No uppercase NSGs found"
+          fi
+
+          # Find and delete ALL VNets with uppercase patterns
+          echo "🔍 Searching for VNets with uppercase naming patterns..."
+          # Match VNets that start with uppercase patterns like VNET-, Vnet-, VNET, etc.
+          UPPERCASE_VNETS=$(az network vnet list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?starts_with(upper(name), 'VNET-') && name != lower(name)].name" -o tsv 2>/dev/null || true)
+          
+          if [ -n "${UPPERCASE_VNETS}" ]; then
+            echo "⚠️ Found VNets with uppercase naming causing case-sensitivity conflicts:"
+            echo "${UPPERCASE_VNETS}"
+            for VNET_NAME in ${UPPERCASE_VNETS}; do
+              echo "🗑️ Deleting uppercase VNet (this will cascade delete subnets): ${VNET_NAME}"
+              if az network vnet delete --resource-group "${RESOURCE_GROUP_NAME}" --name "${VNET_NAME}" --yes 2>/dev/null; then
+                echo "✅ Successfully deleted VNet: ${VNET_NAME}"
+                RESOURCES_DELETED=true
+              else
+                echo "⚠️ Failed to delete VNet: ${VNET_NAME} (may be in use or already deleted)"
+              fi
+            done
+          else
+            echo "✅ No uppercase VNets found"
+          fi
+
+          # Wait for Azure to propagate deletions only if resources were actually deleted
+          if [ "${RESOURCES_DELETED}" = "true" ]; then
+            echo "⏳ Waiting 90s for Azure resource deletion propagation..."
+            sleep 90
+            echo "✅ Propagation wait completed"
+          fi
+
+          echo "✅ Case-sensitivity cleanup completed"
+
+      - name: Pre-clean - Purge ALL soft-deleted Cognitive Services accounts
+        if: inputs.action == 'apply' || inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          echo "🧹 Purging ALL soft-deleted Cognitive Services accounts (AI Foundry, OpenAI, etc.)..."
+
+          # Determine resource group name
+          RESOURCE_GROUP_NAME="${EFFECTIVE_RESOURCE_GROUP_NAME:-}"
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Effective resource group name could not be determined" >&2
+            exit 1
+          fi
+          echo "🔎 Resource Group: ${RESOURCE_GROUP_NAME}"
+
+          # Query ALL soft-deleted Cognitive Services accounts in subscription
+          echo "📦 Querying all deleted Cognitive Services accounts in subscription..."
+          DELETED_JSON="{}"
+          
+          # Set location fallback for purge operations (used when API returns null location)
+          LOCATION_FALLBACK="${EFFECTIVE_PRIMARY_LOCATION:-eastus2}"
+          echo "ℹ️ Location fallback for purge: ${LOCATION_FALLBACK}"
+          
+          # Try REST API first (most reliable)
+          if DELETED_JSON=$(az rest --method get --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2023-05-01" 2>/dev/null); then
+            echo "✅ Retrieved deleted accounts via REST API"
+          else
+            echo "⚠️ REST API unavailable, trying CLI fallback..."
+            if DELETED_JSON=$(az cognitiveservices account list-deleted --location "${LOCATION_FALLBACK}" 2>/dev/null); then
+              echo "✅ Retrieved deleted accounts via CLI for location: ${LOCATION_FALLBACK}"
+            else
+              echo "⚠️ Cannot query deleted accounts - skipping purge (non-fatal)"
+              exit 0
+            fi
+          fi
+
+          # Extract account metadata (name/location/resourceGroup)
+          DELETED_ACCOUNT_ROWS=$(printf '%s' "${DELETED_JSON}" | jq -r '
+            def first_value(vals): (vals | map(select(. != null and . != "")) | .[0]? // "");
+            def normalize(obj): {
+              name: first_value([obj.name, (obj.properties? | .name?), (obj.properties? | .accountName?)]),
+              location: first_value([obj.location, (obj.properties? | .location?)]),
+              resourceGroup: first_value([obj.resourceGroup, (obj.properties? | .resourceGroup?)])
+            };
+            (if type == "object" and (.value? | type) == "array" then .value
+              elif type == "array" then .
+              else [] end)
+            | map(normalize(.))
+            | map(select(.name != ""))
+            | unique_by(.name + "|" + (.location // ""))
+            | .[]
+            | "\(.name)|\(.location // "")|\(.resourceGroup // "")"
+          ' 2>/dev/null || echo "")
+
+          if [ -z "${DELETED_ACCOUNT_ROWS}" ]; then
+            echo "✅ No soft-deleted Cognitive Services accounts found"
+            exit 0
+          fi
+
+          echo "⚠️ Found soft-deleted Cognitive Services accounts:"
+          printf '%s\n' "${DELETED_ACCOUNT_ROWS}" | while IFS='|' read -r ACCOUNT_NAME ACCOUNT_LOCATION ACCOUNT_RG; do
+            ACCOUNT_LOCATION_DISPLAY=${ACCOUNT_LOCATION:-unknown}
+            ACCOUNT_RG_DISPLAY=${ACCOUNT_RG:-unknown}
+            printf '  - %s (location: %s, resourceGroup: %s)\n' "${ACCOUNT_NAME}" "${ACCOUNT_LOCATION_DISPLAY}" "${ACCOUNT_RG_DISPLAY}"
+          done
+          echo ""
+
+          # Purge each deleted account
+          PURGED_COUNT=0
+          FAILED_COUNT=0
+          
+          while IFS='|' read -r ACCOUNT_NAME ACCOUNT_LOCATION ACCOUNT_RG; do
+            [ -z "${ACCOUNT_NAME}" ] && continue
+
+            ACCOUNT_LOCATION=$(echo "${ACCOUNT_LOCATION:-${LOCATION_FALLBACK}}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+            ACCOUNT_RG=${ACCOUNT_RG:-${RESOURCE_GROUP_NAME}}
+
+            echo "🔨 Purging: ${ACCOUNT_NAME} (location: ${ACCOUNT_LOCATION}, resourceGroup: ${ACCOUNT_RG})"
+            REST_URL="https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/locations/${ACCOUNT_LOCATION}/deletedAccounts/${ACCOUNT_NAME}?api-version=2023-05-01"
+
+            if az rest --method delete --url "${REST_URL}" --output none >/dev/null 2>&1; then
+              echo "  ✅ Purged via REST API"
+              PURGED_COUNT=$((PURGED_COUNT + 1))
+              continue
+            fi
+
+            if az cognitiveservices account purge \
+              --name "${ACCOUNT_NAME}" \
+              --resource-group "${ACCOUNT_RG}" \
+              --location "${ACCOUNT_LOCATION}" >/dev/null 2>&1; then
+              echo "  ✅ Purged via CLI"
+              PURGED_COUNT=$((PURGED_COUNT + 1))
+            else
+              echo "  ⚠️ Failed to purge via REST and CLI (may already be purging or not found)"
+              FAILED_COUNT=$((FAILED_COUNT + 1))
+            fi
+          done <<< "${DELETED_ACCOUNT_ROWS}"
+
+          echo ""
+          echo "📊 Purge Summary:"
+          echo "  - Successfully purged: ${PURGED_COUNT}"
+          echo "  - Failed/skipped: ${FAILED_COUNT}"
+
+          if [ ${PURGED_COUNT} -gt 0 ]; then
+            echo "⏳ Waiting for purge propagation across Azure regions..."
+            echo "ℹ️ Cognitive Services purge can take 2-5 minutes to fully propagate"
+            
+            # Initial wait for Azure backend processing
+            echo "  → Initial wait: 180 seconds..."
+            sleep 180
+            
+            # Verify purge completion with retry loop (up to 3 additional minutes)
+            MAX_VERIFY_ATTEMPTS=6
+            VERIFY_ATTEMPT=1
+            PURGE_VERIFIED=false
+            
+            while [ ${VERIFY_ATTEMPT} -le ${MAX_VERIFY_ATTEMPTS} ]; do
+              echo "  → Verification attempt ${VERIFY_ATTEMPT}/${MAX_VERIFY_ATTEMPTS}: Checking if accounts are fully purged..."
+              
+              # Query deleted accounts again
+              REMAINING_JSON=$(az rest --method get --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2023-05-01" 2>/dev/null || echo '{"value":[]}')
+              REMAINING_COUNT=$(echo "${REMAINING_JSON}" | jq '.value | length' 2>/dev/null || echo "0")
+              
+              if [ "${REMAINING_COUNT}" -eq 0 ]; then
+                echo "  ✅ Purge verified: No soft-deleted accounts remaining"
+                PURGE_VERIFIED=true
+                break
+              else
+                echo "  ⚠️ Still found ${REMAINING_COUNT} soft-deleted account(s), waiting 30 more seconds..."
+                sleep 30
+                VERIFY_ATTEMPT=$((VERIFY_ATTEMPT + 1))
+              fi
+            done
+            
+            if [ "${PURGE_VERIFIED}" = false ]; then
+              echo "  ⚠️ WARNING: Purge verification incomplete after 6 minutes"
+              echo "  ℹ️ Proceeding with deployment - Terraform will handle conflicts if purge is still pending"
+            fi
+            
+            echo "✅ Purge propagation wait completed"
+          else
+            echo "ℹ️ No accounts purged, continuing immediately"
+          fi
+
+      - name: Pre-clean - Check for soft-deleted CosmosDB accounts
+        if: inputs.action == 'plan' || inputs.action == 'apply' || inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          echo "🧹 Checking for soft-deleted CosmosDB accounts that may block deployment..."
+
+          # Determine primary location from tfvars or workflow input
+          PRIMARY_LOCATION="${EFFECTIVE_PRIMARY_LOCATION:-eastus2}"
+          
+          # Normalize location name (remove spaces, lowercase)
+          PRIMARY_LOCATION=$(echo "${PRIMARY_LOCATION}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+          echo "🔎 Primary location: ${PRIMARY_LOCATION}"
+
+          # Query soft-deleted (restorable) CosmosDB accounts in the deployment region
+          echo "📦 Querying restorable CosmosDB accounts in region..."
+          RESTORABLE_ACCOUNTS=$(az cosmosdb restorable-database-account list --location "${PRIMARY_LOCATION}" -o json 2>/dev/null || echo "[]")
+          
+          if [ "${RESTORABLE_ACCOUNTS}" = "[]" ] || [ -z "${RESTORABLE_ACCOUNTS}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found in region ${PRIMARY_LOCATION}"
+            exit 0
+          fi
+
+          # Extract account names and details
+          ACCOUNT_NAMES=$(echo "${RESTORABLE_ACCOUNTS}" | jq -r '.[].accountName' 2>/dev/null || echo "")
+          
+          if [ -z "${ACCOUNT_NAMES}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found"
+            exit 0
+          fi
+
+          # Get unique account names (may have duplicates from multiple restorable instances)
+          UNIQUE_ACCOUNT_NAMES=$(echo "${ACCOUNT_NAMES}" | sort -u)
+          
+          if [ -z "${UNIQUE_ACCOUNT_NAMES}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found"
+            exit 0
+          fi
+          
+          echo "ℹ️ Found soft-deleted CosmosDB account(s) in region ${PRIMARY_LOCATION}:"
+          echo "${UNIQUE_ACCOUNT_NAMES}" | sed 's/^/  - /'
+          echo ""
+          
+          # Determine the expected CosmosDB name that will be deployed
+          # Check if there's an explicit name override in tfvars
+          EXPECTED_COSMOSDB_NAME=$(grep -A 5 'genai_cosmosdb_definition' "${TF_VAR_FILE_ABS}" | grep -E '^\s*name\s*=' | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/' || echo "")
+          
+          if [ -z "${EXPECTED_COSMOSDB_NAME}" ]; then
+            # No explicit override, so the name will use the soft_delete_suffix pattern
+            # We cannot predict the exact random suffix, so we'll check if any deleted accounts match the pattern prefix
+            # Pattern: cos-<workload>-<env>-<region>-<random6>
+            # We'll be conservative and warn about any accounts starting with the prefix
+            COSMOSDB_PREFIX="cos-ailz-dev-${PRIMARY_LOCATION}"
+            echo "ℹ️ No explicit CosmosDB name override found in tfvars"
+            echo "ℹ️ Deployment will use soft_delete_suffix_version pattern"
+            echo "ℹ️ Expected name pattern: ${COSMOSDB_PREFIX}-<random6>"
+            echo ""
+          else
+            echo "ℹ️ Found explicit CosmosDB name override: ${EXPECTED_COSMOSDB_NAME}"
+            echo ""
+          fi
+          
+          CONFLICT_DETECTED=false
+          while IFS= read -r ACCOUNT_NAME; do
+            [ -z "${ACCOUNT_NAME}" ] && continue
+            
+            # Get the FIRST deletion time for this account (jq returns multiple if multiple restorable instances exist)
+            ACCOUNT_INFO=$(echo "${RESTORABLE_ACCOUNTS}" | jq -r --arg name "${ACCOUNT_NAME}" '[.[] | select(.accountName == $name)] | first | {accountName, deletionTime, id}' 2>/dev/null || echo "{}")
+            DELETION_TIME=$(echo "${ACCOUNT_INFO}" | jq -r '.deletionTime // "unknown"')
+            RESTORABLE_ID=$(echo "${ACCOUNT_INFO}" | jq -r '.id // "unknown"')
+            
+            # Calculate days since deletion and days until expiration (30-day retention for continuous backup)
+            if [ "${DELETION_TIME}" != "unknown" ] && [ "${DELETION_TIME}" != "null" ]; then
+              # Parse ISO 8601 date with timezone (e.g., 2025-11-13T00:31:00+00:00)
+              # Remove timezone for GNU date compatibility
+              DELETION_TIME_CLEAN=$(echo "${DELETION_TIME}" | sed 's/\+00:00$/Z/' | sed 's/Z$//')
+              DELETION_EPOCH=$(date -d "${DELETION_TIME_CLEAN}" +%s 2>/dev/null || echo "0")
+              
+              if [ "${DELETION_EPOCH}" = "0" ]; then
+                echo "  ⚠️ Account: ${ACCOUNT_NAME} (cannot parse deletion time, skipping)"
+                echo "     Deletion time: ${DELETION_TIME}"
+                echo ""
+                continue
+              fi
+              
+              CURRENT_EPOCH=$(date +%s)
+              DAYS_SINCE_DELETION=$(( (CURRENT_EPOCH - DELETION_EPOCH) / 86400 ))
+              DAYS_UNTIL_EXPIRATION=$(( 30 - DAYS_SINCE_DELETION ))
+              
+              # Only flag as conflict if:
+              # 1. Account is not yet expired (days until expiration > 0)
+              # 2. AND either:
+              #    a. Explicit name override matches this account name, OR
+              #    b. No explicit override and account name matches expected pattern prefix
+              IS_CONFLICT=false
+              
+              if [ ${DAYS_UNTIL_EXPIRATION} -gt 0 ]; then
+                if [ -n "${EXPECTED_COSMOSDB_NAME}" ]; then
+                  # Explicit name: only conflict if exact match
+                  if [ "${ACCOUNT_NAME}" = "${EXPECTED_COSMOSDB_NAME}" ]; then
+                    IS_CONFLICT=true
+                  fi
+                else
+                  # Pattern-based naming: conflict if account matches prefix (conservative check)
+                  # Note: With random suffix, actual conflict is unlikely unless same suffix is generated
+                  if [[ "${ACCOUNT_NAME}" == ${COSMOSDB_PREFIX}* ]]; then
+                    IS_CONFLICT=true
+                  fi
+                fi
+              fi
+              
+              if [ "${IS_CONFLICT}" = "true" ]; then
+                echo "  ⚠️ CONFLICT: ${ACCOUNT_NAME}"
+                echo "     Deletion time: ${DELETION_TIME}"
+                echo "     Days since deletion: ${DAYS_SINCE_DELETION}"
+                echo "     Days until name available: ${DAYS_UNTIL_EXPIRATION}"
+                echo "     Restorable ID: ${RESTORABLE_ID}"
+                echo ""
+                CONFLICT_DETECTED=true
+              else
+                # Not a conflict (either expired or different name)
+                if [ ${DAYS_UNTIL_EXPIRATION} -le 0 ]; then
+                  echo "  ✓ Expired: ${ACCOUNT_NAME} (expired ${DAYS_UNTIL_EXPIRATION#-} days ago, no conflict)"
+                else
+                  echo "  ✓ Different: ${ACCOUNT_NAME} (different name, no conflict)"
+                fi
+                echo "     Days since deletion: ${DAYS_SINCE_DELETION}"
+                echo ""
+              fi
+            fi
+          done <<< "${UNIQUE_ACCOUNT_NAMES}"
+
+          if [ "${CONFLICT_DETECTED}" = "true" ]; then
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "⚠️  ACTION REQUIRED: CosmosDB Name Conflict Detected"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo ""
+            echo "CosmosDB accounts with continuous backup cannot be manually purged."
+            echo "Account names remain reserved during the 30-day retention period."
+            echo ""
+            echo "Resolution Options (ranked by speed and reliability):"
+            echo ""
+            echo "Option 1: Increment soft_delete_suffix_version (RECOMMENDED - BEST)"
+            echo "  - Change soft_delete_suffix_version in your tfvars file"
+            echo "  - Example: soft_delete_suffix_version = \"v2\" (was \"v1\")"
+            echo "  - This automatically generates a new random suffix for CosmosDB name"
+            echo "  - Example result: cos-ailz-dev-eus2-b9x3k1 (was cos-ailz-dev-eus2-a8k2m9)"
+            echo "  - Works immediately, no manual name calculation needed"
+            echo "  - Same pattern used for Key Vault, APIM, App Config soft-delete conflicts"
+            echo ""
+            echo "Option 2: Manually override CosmosDB name (ALTERNATIVE)"
+            echo "  - Set genai_cosmosdb_definition.name = \"cos-ailz-dev-eus-002\" in tfvars"
+            echo "  - Bypasses automatic naming, requires manual name management"
+            echo ""
+            echo "Option 3: Disable CosmosDB deployment temporarily"
+            echo "  - Set genai_cosmosdb_definition.deploy = false in tfvars"
+            echo "  - Deploy other infrastructure first"
+            echo "  - Re-enable CosmosDB later with Option 1 or 2"
+            echo ""
+            echo "Option 4: Wait for automatic expiration (SLOWEST)"
+            echo "  - Accounts automatically become available after 30 days"
+            echo "  - Check back when 'Days until name available' reaches 0"
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            if [ "${TF_ACTION}" = "plan" ]; then
+              echo "⚠️ Plan mode detected: reporting warning only and continuing so that infrastructure diffs remain visible."
+            else
+              echo "❌ Deployment cannot proceed with current CosmosDB name"
+              echo ""
+              echo "💡 RECOMMENDED: Use Option 1 - just change soft_delete_suffix_version"
+              echo "   This is the same pattern used for all soft-delete resources in this solution"
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+              exit 1
+            fi
+          fi
+
+          echo "✅ No CosmosDB name conflicts detected"
+
+      - name: Pre-clean - Remove orphaned Logic App Standard diagnostic settings
+        if: inputs.action == 'apply' || inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          echo "🧹 Scanning for orphaned Logic App Standard plan diagnostic settings..."
+
+          # Build candidate plan name (matches local.logic_app_standard_plan_name pattern when not overridden)
+          WORKLOAD="logicapps"
+          ENV="dev"
+          REGION_ABBR="eus2"
+          INSTANCE="001"
+          DEFAULT_PLAN_NAME="asp-${WORKLOAD}-ailz-${ENV}-${REGION_ABBR}-${INSTANCE}"
+          echo "🔎 Candidate plan name: ${DEFAULT_PLAN_NAME}"
+
+          DIAG_SETTINGS=$(az rest --method get \
+            --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview" \
+            --output json 2>/dev/null || echo "{}")
+
+          # Extract IDs with pipe character (legacy naming) referencing serverFarms
+          # Use 'select(.properties.resourceId?)' to safely check if resourceId exists before filtering
+          ORPHAN_IDS=$(echo "${DIAG_SETTINGS}" | jq -r --arg plan "${DEFAULT_PLAN_NAME}" '
+            [.value[]? | select(.properties.resourceId?) | select(.properties.resourceId | contains("/serverFarms/"))
+             | select((.name | contains("|sendToLogAnalytics-")) or (.name | contains("sendToLogAnalytics-")))
+             | .id] | .[]' 2>/dev/null || true)
+
+          if [ -z "${ORPHAN_IDS}" ]; then
+            echo "✅ No orphaned diagnostic settings found"
+            exit 0
+          fi
+
+          echo "⚠️ Found orphaned diagnostic settings to delete:" 
+          echo "${ORPHAN_IDS}" | sed 's/^/  - /'
+
+          while IFS= read -r DID; do
+            [ -z "${DID}" ] && continue
+            echo "🗑️ Deleting diagnostic setting ${DID}" 
+            az rest --method delete --url "https://management.azure.com${DID}?api-version=2021-05-01-preview" || echo "⚠️ Failed to delete ${DID} (continuing)"
+          done <<< "${ORPHAN_IDS}"
+
+          echo "✅ Orphaned diagnostic settings removal attempted"
+
+      - name: Terraform fmt check
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🔧 Checking Terraform formatting..."
+          if terraform fmt -check -recursive; then
+            echo "✅ Terraform formatting is correct"
+          else
+            echo "❌ Terraform formatting issues found"
+            echo "Run 'terraform fmt -recursive' to fix formatting"
+            exit 1
+          fi
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🚀 Initializing Terraform..."
+          
+          # Configure backend if secrets are provided
+          BACKEND_ARGS=()
+          if [ -n "${TERRAFORM_BACKEND_RG:-}" ] && [ -n "${TERRAFORM_BACKEND_SA:-}" ] && [ -n "${TERRAFORM_BACKEND_CONTAINER:-}" ]; then
+            echo "🔧 Remote backend configuration detected"
+            echo "  Resource Group: ${TERRAFORM_BACKEND_RG}"
+            echo "  Storage Account: ${TERRAFORM_BACKEND_SA}"
+            echo "  Container: ${TERRAFORM_BACKEND_CONTAINER}"
+            
+            # Determine state file key (use resource group name for uniqueness)
+            STATE_KEY="${EFFECTIVE_RESOURCE_GROUP_NAME:-terraform}.tfstate"
+            echo "  State File Key: ${STATE_KEY}"
+            echo ""
+            
+            BACKEND_ARGS+=(
+              "-backend-config=resource_group_name=${TERRAFORM_BACKEND_RG}"
+              "-backend-config=storage_account_name=${TERRAFORM_BACKEND_SA}"
+              "-backend-config=container_name=${TERRAFORM_BACKEND_CONTAINER}"
+              "-backend-config=key=${STATE_KEY}"
+              "-backend-config=use_azuread_auth=true"
+            )
+            echo "✅ Remote backend will be used for state management"
+          else
+            echo "⚠️  No backend configuration found - using local state"
+            echo "ℹ️  For incremental deployments, configure these GitHub Secrets:"
+            echo "   - TERRAFORM_BACKEND_RESOURCE_GROUP"
+            echo "   - TERRAFORM_BACKEND_STORAGE_ACCOUNT"
+            echo "   - TERRAFORM_BACKEND_CONTAINER"
+            echo "ℹ️  See docs/BACKEND_CONFIGURATION.md for setup instructions"
+          fi
+          echo ""
+          
+          # Enable debug logging for provider installation
+          export TF_LOG=DEBUG
+          export TF_LOG_PATH="terraform-init.log"
+          
+          # Display network configuration for diagnostics
+          echo "🔍 Network diagnostic information:"
+          echo "DNS servers:"
+          cat /etc/resolv.conf | grep nameserver || echo "Could not read DNS config"
+          echo ""
+          echo "Testing DNS resolution for registry.terraform.io:"
+          nslookup registry.terraform.io || dig registry.terraform.io || echo "DNS lookup failed"
+          echo ""
+          echo "Testing HTTPS connectivity to Terraform Registry:"
+          curl -v --connect-timeout 10 --max-time 30 https://registry.terraform.io/.well-known/terraform.json 2>&1 | head -20 || echo "Connectivity test failed"
+          echo ""
+          
+          # Retry logic for transient network issues
+          max_attempts=5
+          attempt=1
+          backoff=10
+          
+          while [ $attempt -le $max_attempts ]; do
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Initialization attempt $attempt of $max_attempts"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            
+            # Clear any partial state from previous failed attempts
+            rm -rf .terraform 2>/dev/null || true
+            
+            if terraform init -input=false "${BACKEND_ARGS[@]}" 2>&1 | tee init-output.log; then
+              echo "✅ Terraform initialization successful"
+              
+              # Show what providers were installed
+              echo ""
+              echo "📦 Installed providers:"
+              terraform providers || true
+              
+              # Show backend configuration if remote backend is used
+              if [ ${#BACKEND_ARGS[@]} -gt 0 ]; then
+                echo ""
+                echo "🔐 Backend configuration:"
+                terraform version || true
+                echo "State will be stored remotely in Azure Storage"
+              fi
+              
+              exit 0
+            else
+              EXIT_CODE=$?
+              
+              echo ""
+              echo "❌ Initialization attempt $attempt failed with exit code $EXIT_CODE"
+              
+              # Check for backend authentication errors (RBAC propagation delays)
+              if grep -qi "Failed to get existing workspaces\|403.*not authorized\|AuthorizationFailure" init-output.log; then
+                echo ""
+                echo "⚠️ Backend authentication error detected - likely RBAC propagation delay"
+                echo "   Azure RBAC can take up to 5 minutes to propagate globally"
+                
+                if [ $attempt -lt $max_attempts ]; then
+                  RBAC_WAIT=60
+                  echo "⏳ Waiting ${RBAC_WAIT} seconds for Azure RBAC to propagate..."
+                  echo "   (Attempt $attempt of $max_attempts - will retry up to $((max_attempts - attempt)) more times)"
+                  sleep $RBAC_WAIT
+                  echo "✅ Retrying initialization after RBAC propagation wait..."
+                  attempt=$((attempt + 1))
+                  continue
+                else
+                  echo ""
+                  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                  echo "❌ RBAC propagation timeout after $((RBAC_WAIT * (max_attempts - 1))) seconds"
+                  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                  echo ""
+                  echo "The Service Principal's 'Storage Blob Data Contributor' role"
+                  echo "has not propagated globally within the expected timeframe."
+                  echo ""
+                  echo "💡 Resolution options:"
+                  echo "1. Wait 5-10 minutes and re-run the workflow (role should be propagated)"
+                  echo "2. Manually verify role assignment exists:"
+                  echo "   az role assignment list --assignee ${ARM_CLIENT_ID} --scope /subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/${TERRAFORM_BACKEND_RG}/providers/Microsoft.Storage/storageAccounts/${TERRAFORM_BACKEND_SA}"
+                  echo ""
+                  exit 1
+                fi
+              fi
+              
+              # Check for specific errors
+              if grep -qi "Failed to query available provider packages" init-output.log; then
+                echo ""
+                echo "⚠️ Provider registry query failed - investigating..."
+                
+                # Extract which provider failed
+                FAILED_PROVIDER=$(grep -i "could not retrieve.*provider" init-output.log | head -1 || echo "unknown")
+                echo "Failed provider: $FAILED_PROVIDER"
+                
+                # Check network connectivity to Terraform Registry
+                echo ""
+                echo "🔍 Network connectivity test:"
+                if curl -sSf --connect-timeout 10 --max-time 30 https://registry.terraform.io/.well-known/terraform.json > /dev/null 2>&1; then
+                  echo "✅ Can reach Terraform Registry API"
+                  
+                  # Try to fetch provider versions directly
+                  echo ""
+                  echo "🔍 Testing direct provider API access:"
+                  curl -sSf "https://registry.terraform.io/v1/providers/hashicorp/azurerm/versions" 2>&1 | head -20 || echo "❌ Cannot access provider versions API"
+                else
+                  echo "❌ Cannot reach Terraform Registry (https://registry.terraform.io)"
+                  echo "This is a network connectivity or firewall issue"
+                  
+                  # Check if it's a DNS or connection issue
+                  if ping -c 1 registry.terraform.io > /dev/null 2>&1; then
+                    echo "✅ DNS resolution works, but HTTPS connection fails (likely firewall/proxy)"
+                  else
+                    echo "❌ DNS resolution or network routing failed"
+                  fi
+                fi
+              fi
+              
+              if [ $attempt -lt $max_attempts ]; then
+                echo ""
+                echo "⏳ Retrying in ${backoff} seconds..."
+                sleep $backoff
+                # Exponential backoff
+                backoff=$((backoff * 2))
+              else
+                echo ""
+                echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                echo "❌ Terraform initialization failed after $max_attempts attempts"
+                echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+                echo ""
+                echo "📋 Full initialization output:"
+                echo "---"
+                cat init-output.log || true
+                echo "---"
+                
+                if [ -f "terraform-init.log" ]; then
+                  echo ""
+                  echo "📋 Debug log (last 100 lines):"
+                  echo "---"
+                  tail -100 terraform-init.log || true
+                  echo "---"
+                fi
+                
+                echo ""
+                echo "💡 Troubleshooting suggestions:"
+                echo "1. Check if GitHub Actions runner has internet connectivity"
+                echo "2. Verify no firewall is blocking registry.terraform.io"
+                echo "3. Check if corporate proxy settings are interfering"
+                echo "4. Consider using a Terraform Cloud/Enterprise private registry"
+                echo "5. Pre-populate provider cache in custom runner image"
+                
+                exit 1
+              fi
+            fi
+            
+            attempt=$((attempt + 1))
+          done
+
+      - name: Terraform validate
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🔍 Validating Terraform configuration..."
+          if terraform validate; then
+            echo "✅ Terraform configuration is valid"
+          else
+            echo "❌ Terraform configuration validation failed"
+            exit 1
+          fi
+
+      - name: Pre-deployment - Temporarily enable Key Vault public access
+        if: env.TF_ACTION == 'apply' || env.TF_ACTION == 'plan'
+        run: |
+          set -euo pipefail
+          echo "🔓 Temporarily enabling Key Vault public network access for Terraform operations..."
+          
+          # Determine resource group name from workflow input or extract from tfvars
+          if [ -n "${TF_VAR_resource_group_name:-}" ]; then
+            RESOURCE_GROUP_NAME="${TF_VAR_resource_group_name}"
+            echo "Using resource group from workflow parameter: ${RESOURCE_GROUP_NAME}"
+          else
+            RESOURCE_GROUP_NAME=$(grep -E '^\s*resource_group_name\s*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/')
+            echo "Using resource group from tfvars file: ${RESOURCE_GROUP_NAME}"
+          fi
+          
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Resource group name not found in workflow input or tfvars file"
+            exit 1
+          fi
+          
+          # Find Key Vault(s) in the resource group that match our naming pattern
+          KEY_VAULTS=$(az keyvault list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?starts_with(name, 'kv-')].name" -o tsv 2>/dev/null || echo "")
+          
+          if [ -z "${KEY_VAULTS}" ]; then
+            echo "ℹ️ No existing Key Vault found in resource group - first deployment, skipping pre-deployment access enablement"
+          else
+            for KV_NAME in ${KEY_VAULTS}; do
+              echo "🔓 Enabling public access for Key Vault: ${KV_NAME}"
+              
+              # Check current setting
+              CURRENT_ACCESS=$(az keyvault show --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --query "properties.publicNetworkAccess" -o tsv 2>/dev/null || echo "Enabled")
+              DEFAULT_ACTION=$(az keyvault show --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --query "properties.networkAcls.defaultAction" -o tsv 2>/dev/null || echo "Deny")
+              
+              if [ "${CURRENT_ACCESS}" = "Disabled" ]; then
+                echo "  Current access: Disabled → Enabling temporarily for Terraform operations..."
+                az keyvault update --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --public-network-access Enabled
+                echo "  ✅ Public access enabled for ${KV_NAME}"
+                echo "KEY_VAULT_ACCESS_MODIFIED=true" >> "$GITHUB_ENV"
+                echo "KEY_VAULT_NAME=${KV_NAME}" >> "$GITHUB_ENV"
+              else
+                echo "  Current access: ${CURRENT_ACCESS} (already accessible)"
+              fi
+
+              if [ "${DEFAULT_ACTION}" != "Allow" ]; then
+                echo "  Network ACL default action: ${DEFAULT_ACTION} → Allow (temporary)"
+                az keyvault update \
+                  --name "${KV_NAME}" \
+                  --resource-group "${RESOURCE_GROUP_NAME}" \
+                  --default-action Allow \
+                  --bypass AzureServices >/dev/null
+                echo "  ✅ Default action set to Allow for GitHub runner access"
+                echo "KEY_VAULT_DEFAULT_ACTION_MODIFIED=true" >> "$GITHUB_ENV"
+                echo "KEY_VAULT_ORIGINAL_DEFAULT_ACTION=${DEFAULT_ACTION}" >> "$GITHUB_ENV"
+              else
+                echo "  Network ACL default action already Allow"
+              fi
+            done
+          fi
+          
+          echo ""
+          echo "⏳ Waiting 30 seconds for Key Vault access policy propagation..."
+          sleep 30
+          echo "✅ Ready for Terraform operations"
+
+      - name: Import Existing NSG Associations
+        if: env.TF_ACTION == 'apply' || env.TF_ACTION == 'plan'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set +e  # Don't exit on import errors (may not exist or already in state)
+          echo "🔍 Checking for existing NSG-Subnet associations..."
+          echo ""
+          
+          # Get resource group and subscription from environment
+          RG="${EFFECTIVE_RESOURCE_GROUP_NAME}"
+          SUB="${ARM_SUBSCRIPTION_ID}"
+          
+          if [ -z "${RG}" ] || [ -z "${SUB}" ]; then
+            echo "⚠️  Resource group or subscription not set, skipping NSG import"
+            exit 0
+          fi
+          
+          # Discover VNet name dynamically (version-agnostic)
+          echo "🔍 Discovering VNet and subnet names in resource group: ${RG}..."
+          VNET_NAME=$(az network vnet list -g "$RG" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          
+          if [ -z "$VNET_NAME" ]; then
+            echo "ℹ️  No VNet found in resource group (first-time deployment), skipping import"
+            exit 0
+          fi
+          
+          echo "✅ Found VNet: ${VNET_NAME}"
+          
+          # Discover subnet names dynamically by searching for name patterns
+          JUMPBOX_SUBNET=$(az network vnet subnet list -g "$RG" --vnet-name "$VNET_NAME" \
+            --query "[?contains(name, 'jumpbox')].name" -o tsv 2>/dev/null | head -n1 || echo "")
+          DEVOPS_SUBNET=$(az network vnet subnet list -g "$RG" --vnet-name "$VNET_NAME" \
+            --query "[?contains(name, 'devops-agents')].name" -o tsv 2>/dev/null | head -n1 || echo "")
+          W365_SUBNET=$(az network vnet subnet list -g "$RG" --vnet-name "$VNET_NAME" \
+            --query "[?contains(name, 'w365')].name" -o tsv 2>/dev/null | head -n1 || echo "")
+          
+          # Build dynamic associations array
+          declare -a ASSOCIATIONS=()
+          [ -n "$JUMPBOX_SUBNET" ] && ASSOCIATIONS+=("JumpBoxSubnet:$JUMPBOX_SUBNET")
+          [ -n "$DEVOPS_SUBNET" ] && ASSOCIATIONS+=("DevOpsBuildSubnet:$DEVOPS_SUBNET")
+          [ -n "$W365_SUBNET" ] && ASSOCIATIONS+=("W365Subnet:$W365_SUBNET")
+          
+          if [ ${#ASSOCIATIONS[@]} -eq 0 ]; then
+            echo "ℹ️  No subnets found for NSG association import, skipping"
+            exit 0
+          fi
+          
+          echo "📋 Discovered ${#ASSOCIATIONS[@]} subnets for NSG association check"
+          echo "📋 Discovered ${#ASSOCIATIONS[@]} subnets for NSG association check"
+          
+          IMPORT_SUCCESS=0
+          IMPORT_FAILED=0
+          IMPORT_SKIPPED=0
+          
+          for ASSOC in "${ASSOCIATIONS[@]}"; do
+            KEY=$(echo "$ASSOC" | cut -d: -f1)
+            SUBNET_NAME=$(echo "$ASSOC" | cut -d: -f2)
+            SUBNET_ID="/subscriptions/${SUB}/resourceGroups/${RG}/providers/Microsoft.Network/virtualNetworks/${VNET_NAME}/subnets/${SUBNET_NAME}"
+            
+            # Check if NSG association exists in Azure
+            NSG_ID=$(az network vnet subnet show --ids "$SUBNET_ID" --query "networkSecurityGroup.id" -o tsv 2>/dev/null || echo "")
+            
+            if [ -n "$NSG_ID" ]; then
+              echo "✅ Found existing NSG association for ${KEY}"
+              echo "   Subnet: ${SUBNET_NAME}"
+              echo "   NSG ID: ${NSG_ID}"
+              
+              # Attempt import into Terraform state
+              echo "   Attempting import into Terraform state..."
+              IMPORT_LOG="/tmp/import_${KEY}.log"
+              if terraform import "azurerm_subnet_network_security_group_association.primary[\"${KEY}\"]" "${SUBNET_ID}" 2>&1 | tee "${IMPORT_LOG}"; then
+                echo "   ✅ Import successful for ${KEY}"
+                IMPORT_SUCCESS=$((IMPORT_SUCCESS + 1))
+              else
+                # Check if already in state
+                if grep -q "already managed" "${IMPORT_LOG}" || grep -q "already exists" "${IMPORT_LOG}"; then
+                  echo "   ℹ️  Association already in state for ${KEY}"
+                  IMPORT_SKIPPED=$((IMPORT_SKIPPED + 1))
+                else
+                  echo "   ⚠️  Import failed for ${KEY}, Terraform will attempt creation"
+                  IMPORT_FAILED=$((IMPORT_FAILED + 1))
+                fi
+              fi
+            else
+              echo "ℹ️  No existing NSG association for ${KEY}, will be created by Terraform"
+              IMPORT_SKIPPED=$((IMPORT_SKIPPED + 1))
+            fi
+            echo ""
+          done
+          
+          echo "📊 NSG Association Import Summary:"
+          echo "   Imported: ${IMPORT_SUCCESS}"
+          echo "   Already in state/Not found: ${IMPORT_SKIPPED}"
+          echo "   Failed: ${IMPORT_FAILED}"
+          echo ""
+          echo "✅ NSG association import process complete"
+          
+          # Set to success regardless of import results (non-blocking)
+          exit 0
+
+      - name: Validate Entra ID Join Prerequisites
+        if: env.TF_ACTION == 'apply' || env.TF_ACTION == 'plan'
+        run: |
+          set +e  # Don't exit on validation warnings
+          echo "🔍 Validating prerequisites for AAD Login extension..."
+          echo ""
+          
+          # Get service principal object ID
+          SP_OBJECT_ID=$(az ad sp show --id ${ARM_CLIENT_ID} --query id -o tsv 2>/dev/null || echo "")
+          
+          if [ -z "${SP_OBJECT_ID}" ]; then
+            echo "⚠️  WARNING: Cannot retrieve service principal information"
+            echo "   AAD Login extension may fail if permissions are missing"
+            exit 0
+          fi
+          
+          echo "Service Principal Object ID: ${SP_OBJECT_ID}"
+          echo ""
+          
+          # Check required permissions for AAD join
+          echo "Checking Entra ID API permissions..."
+          echo "ℹ️  Note: Checking Microsoft Graph API permissions granted to service principal..."
+          echo ""
+          
+          # Get Microsoft Graph Service Principal ID (constant across all tenants)
+          GRAPH_SP_ID="00000003-0000-0000-c000-000000000000"
+          
+          # Query app role assignments (application permissions) granted to this SP
+          APP_ROLE_ASSIGNMENTS=$(az rest --method GET \
+            --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SP_OBJECT_ID}/appRoleAssignments" \
+            --query "value[?resourceId=='${GRAPH_SP_ID}'].appRoleId" -o tsv 2>/dev/null || echo "")
+          
+          # Define required permission IDs for Microsoft Graph
+          # Device.ReadWrite.All = 1138cb37-bd11-4084-a2b7-9f71582aeddb
+          # Directory.Read.All = 7ab1d382-f21e-4acd-a863-ba3e13f7da61
+          declare -A REQUIRED_PERMS
+          REQUIRED_PERMS["Device.ReadWrite.All"]="1138cb37-bd11-4084-a2b7-9f71582aeddb"
+          REQUIRED_PERMS["Directory.Read.All"]="7ab1d382-f21e-4acd-a863-ba3e13f7da61"
+          
+          MISSING_PERMS=()
+          
+          for PERM_NAME in "${!REQUIRED_PERMS[@]}"; do
+            PERM_ID="${REQUIRED_PERMS[$PERM_NAME]}"
+            if echo "$APP_ROLE_ASSIGNMENTS" | grep -qi "$PERM_ID"; then
+              echo "✅ Permission granted: $PERM_NAME"
+            else
+              echo "❌ Permission MISSING: $PERM_NAME"
+              MISSING_PERMS+=("$PERM_NAME")
+            fi
+          done
+          
+          if [ ${#MISSING_PERMS[@]} -gt 0 ]; then
+            echo ""
+            echo "⚠️  WARNING: Missing required Entra ID permissions for AAD join"
+            echo ""
+            echo "To fix, add these permissions in Azure Portal:"
+            echo "1. Navigate to: Azure Portal → Microsoft Entra ID → App registrations"
+            echo "2. Find app: ${ARM_CLIENT_ID}"
+            echo "3. Go to: API permissions → Add a permission → Microsoft Graph → Application permissions"
+            echo "4. Add permissions: ${MISSING_PERMS[@]}"
+            echo "5. Click: Grant admin consent"
+            echo ""
+            echo "⚠️  Continuing deployment, but AAD Login extension may fail..."
+          else
+            echo ""
+            echo "✅ All required Entra ID permissions are granted"
+          fi
+          
+          # Check network connectivity to Entra ID endpoints
+          echo ""
+          echo "Checking connectivity to Entra ID endpoints from GitHub Actions runner..."
+          AAD_ENDPOINTS=("login.microsoftonline.com" "graph.microsoft.com" "management.azure.com")
+          
+          for ENDPOINT in "${AAD_ENDPOINTS[@]}"; do
+            if timeout 10 bash -c "echo > /dev/tcp/$ENDPOINT/443" 2>/dev/null; then
+              echo "✅ Connectivity OK: $ENDPOINT:443"
+            else
+              echo "❌ WARNING: Cannot reach $ENDPOINT:443 from runner"
+              echo "   This may cause AAD Login extension to fail if VMs cannot reach this endpoint"
+            fi
+          done
+          
+          # Validate NSG rules for JumpBox subnet (VM connectivity validation)
+          echo ""
+          echo "🔍 Validating NSG rules for JumpBox subnet connectivity to Entra ID..."
+          
+          RG="${EFFECTIVE_RESOURCE_GROUP_NAME}"
+          if [ -z "$RG" ]; then
+            echo "⚠️  Resource group not set, skipping NSG validation"
+            exit 0
+          fi
+          
+          # Discover VNet and JumpBox subnet
+          VNET_NAME=$(az network vnet list -g "$RG" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          if [ -z "$VNET_NAME" ]; then
+            echo "ℹ️  No VNet found (first-time deployment), NSG rules will be created"
+            exit 0
+          fi
+          
+          JUMPBOX_SUBNET=$(az network vnet subnet list -g "$RG" --vnet-name "$VNET_NAME" \
+            --query "[?contains(name, 'jumpbox')].name" -o tsv 2>/dev/null | head -n1 || echo "")
+          
+          if [ -z "$JUMPBOX_SUBNET" ]; then
+            echo "ℹ️  JumpBox subnet not found (first-time deployment), will be created"
+            exit 0
+          fi
+          
+          echo "✅ Found JumpBox subnet: ${JUMPBOX_SUBNET}"
+          
+          # Get associated NSG
+          NSG_ID=$(az network vnet subnet show -g "$RG" --vnet-name "$VNET_NAME" --name "$JUMPBOX_SUBNET" \
+            --query "networkSecurityGroup.id" -o tsv 2>/dev/null || echo "")
+          
+          if [ -z "$NSG_ID" ]; then
+            echo "ℹ️  INFO: No NSG explicitly associated with JumpBox subnet"
+            echo "   Note: NSG may be managed by Terraform and associated during deployment"
+            echo "   If NSG exists after deployment, it will be validated in post-deployment checks"
+            echo ""
+            echo "ℹ️  Skipping NSG validation (will be created/associated by Terraform)"
+            exit 0
+          fi
+          
+          NSG_NAME=$(basename "$NSG_ID")
+          echo "✅ Found associated NSG: ${NSG_NAME}"
+          
+          # Check for required outbound rule to AzureActiveDirectory
+          echo ""
+          echo "Checking NSG rules for AzureActiveDirectory service tag..."
+          
+          AAD_RULE=$(az network nsg rule list --nsg-name "$NSG_NAME" -g "$RG" \
+            --query "[?destinationAddressPrefix=='AzureActiveDirectory' && access=='Allow' && direction=='Outbound'].{name:name,priority:priority,destinationPort:destinationPortRange}" \
+            -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "$AAD_RULE" ]; then
+            echo "✅ Found outbound rule for AzureActiveDirectory service tag"
+            echo "   Rule details: $AAD_RULE"
+          else
+            echo "❌ CRITICAL: No outbound rule for AzureActiveDirectory service tag"
+            echo ""
+            echo "AAD Login extension WILL FAIL without this rule!"
+            echo ""
+            echo "Required NSG rule configuration:"
+            echo "  - Direction: Outbound"
+            echo "  - Destination: AzureActiveDirectory (service tag)"
+            echo "  - Destination Port: 443 (HTTPS)"
+            echo "  - Action: Allow"
+            echo "  - Priority: < 65000"
+            echo ""
+            echo "⚠️  Deployment will continue, but JumpBox VMs will fail to join Entra ID"
+          fi
+          
+          echo ""
+          echo "✅ Prerequisites validation complete"
+          echo ""
+          
+          # Always exit 0 (non-blocking validation)
+          exit 0
+
+      - name: Terraform plan
+        id: plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          echo "📋 Generating Terraform plan..."
+
+          # Set Terraform variables from workflow inputs
+          # These must be set here because $GITHUB_ENV from validation step only affects subsequent steps
+          [ -n "${LOCATION:-}" ] && export TF_VAR_location="${LOCATION}"
+          [ -n "${RESOURCE_GROUP_NAME:-}" ] && export TF_VAR_resource_group_name="${RESOURCE_GROUP_NAME}"
+          [ -n "${FABRIC_CAPACITY_LOCATION:-}" ] && export TF_VAR_fabric_capacity_location="${FABRIC_CAPACITY_LOCATION}"
+          [ -n "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && export TF_VAR_ai_foundry_identity_wait_seconds="${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+          [ -n "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && export TF_VAR_ai_search_identity_wait_seconds="${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+
+          # Display active variable overrides for debugging
+          echo "🔍 Active Terraform variable overrides:"
+          [ -n "${TF_VAR_location:-}" ] && echo "  - location: ${TF_VAR_location}"
+          [ -n "${TF_VAR_resource_group_name:-}" ] && echo "  - resource_group_name: ${TF_VAR_resource_group_name}"
+          [ -n "${TF_VAR_fabric_capacity_location:-}" ] && echo "  - fabric_capacity_location: ${TF_VAR_fabric_capacity_location}"
+          [ -n "${TF_VAR_jumpvm_definition:-}" ] && echo "  - jumpvm_definition: ${TF_VAR_jumpvm_definition}"
+          [ -n "${TF_VAR_ai_foundry_identity_wait_seconds:-}" ] && echo "  - ai_foundry_identity_wait_seconds: ${TF_VAR_ai_foundry_identity_wait_seconds}"
+          [ -n "${TF_VAR_ai_search_identity_wait_seconds:-}" ] && echo "  - ai_search_identity_wait_seconds: ${TF_VAR_ai_search_identity_wait_seconds}"
+
+          add_var_override() {
+            local key="$1"
+            local value="$2"
+            if [ -n "${value}" ]; then
+              PLAN_ARGS+=("-var")
+              PLAN_ARGS+=("${key}=${value}")
+            fi
+          }
+
+          PLAN_ARGS=("-input=false" "-lock=false")
+          if [ "${TF_ACTION}" = "destroy" ]; then
+            PLAN_ARGS+=("-destroy")
+            echo "⚠️ Creating DESTROY plan"
+          fi
+
+          if [ -n "${TF_VAR_FILE_ABS:-}" ]; then
+            PLAN_ARGS+=("-var-file=${TF_VAR_FILE_ABS}")
+            echo "📝 Using variable file: ${TF_VAR_FILE_ABS}"
+          fi
+
+          # Add explicit -var overrides (these take precedence over -var-file)
+          add_var_override "location" "${LOCATION:-}"
+          add_var_override "resource_group_name" "${RESOURCE_GROUP_NAME:-}"
+          add_var_override "fabric_capacity_location" "${FABRIC_CAPACITY_LOCATION:-}"
+          add_var_override "jumpvm_definition" "${TF_VAR_jumpvm_definition:-}"
+          add_var_override "ai_foundry_identity_wait_seconds" "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}"
+          add_var_override "ai_search_identity_wait_seconds" "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}"
+
+          # Handle resource replacement (for soft-delete conflicts)
+          if [ -n "${REPLACE_RESOURCES:-}" ] && [ "${REPLACE_RESOURCES}" != "" ]; then
+            echo "⚠️ Resource replacement requested"
+            # Split comma-separated list and add each as -replace argument
+            IFS=',' read -ra REPLACE_ARRAY <<< "${REPLACE_RESOURCES}"
+            for resource in "${REPLACE_ARRAY[@]}"; do
+              # Trim whitespace
+              resource=$(echo "$resource" | xargs)
+              if [ -n "$resource" ]; then
+                echo "  - Will replace: ${resource}"
+                PLAN_ARGS+=("-replace")
+                PLAN_ARGS+=("${resource}")
+              fi
+            done
+          fi
+
+          if [ "${TF_ACTION}" != "plan" ]; then
+            PLAN_ARGS+=("-out=tfplan.binary")
+          fi
+
+          run_plan() {
+            local PLAN_LOG="terraform-plan.txt"
+            local PLAN_EXIT=0
+
+            rm -f tfplan.json private-dns-import-result.json 2>/dev/null || true
+
+            set +e
+            if [ "${TF_ACTION}" = "plan" ]; then
+              terraform plan -detailed-exitcode "${PLAN_ARGS[@]}" 2>&1 | tee "${PLAN_LOG}"
+              PLAN_EXIT=${PIPESTATUS[0]}
+            else
+              terraform plan "${PLAN_ARGS[@]}" 2>&1 | tee "${PLAN_LOG}"
+              PLAN_EXIT=${PIPESTATUS[0]}
+            fi
+            set -e
+
+            if [ "${TF_ACTION}" = "plan" ]; then
+              case ${PLAN_EXIT} in
+                0)
+                  echo "✅ Terraform plan complete - no changes detected"
+                  ;;
+                2)
+                  echo "✅ Terraform plan complete - changes detected"
+                  ;;
+                *)
+                  echo "❌ Terraform plan generation failed"
+                  exit ${PLAN_EXIT}
+                  ;;
+              esac
+            else
+              if [ ${PLAN_EXIT} -ne 0 ]; then
+                echo "❌ Terraform plan generation failed"
+                exit ${PLAN_EXIT}
+              fi
+
+              terraform show -json tfplan.binary > tfplan.json
+            fi
+          }
+
+          while true; do
+            run_plan
+
+            if [ "${TF_ACTION}" = "plan" ]; then
+              break
+            fi
+
+            if [ ! -f tfplan.json ]; then
+              echo "❌ tfplan.json was not generated as expected"
+              exit 1
+            fi
+
+            if [ -z "${ARM_SUBSCRIPTION_ID:-}" ]; then
+              echo "❌ ARM_SUBSCRIPTION_ID is required for the Private DNS import helper"
+              exit 1
+            fi
+
+            IMPORT_RESULT_FILE="private-dns-import-result.json"
+            pwsh -NoLogo -NoProfile -File ../scripts/terraform/import-private-dns-links.ps1 \
+              -PlanPath tfplan.json \
+              -TerraformDirectory "${PWD}" \
+              -SubscriptionId "${ARM_SUBSCRIPTION_ID}" \
+              -ResultPath "${IMPORT_RESULT_FILE}" | tee private-dns-import.log
+
+            if [ ! -s "${IMPORT_RESULT_FILE}" ]; then
+              echo "ℹ️ Private DNS import helper produced no result. Assuming no imports were required."
+              break
+            fi
+
+            IMPORT_COUNT=$(jq -r '.importsPerformed // 0' "${IMPORT_RESULT_FILE}")
+
+            if [ "${IMPORT_COUNT}" = "" ] || [ "${IMPORT_COUNT}" = "null" ]; then
+              IMPORT_COUNT=0
+            fi
+
+            if [ "${IMPORT_COUNT}" -gt 0 ]; then
+              echo "🔁 Imported ${IMPORT_COUNT} existing Private DNS links. Re-running Terraform plan to reflect updated state..."
+              continue
+            else
+              echo "✅ No existing Private DNS links required import. Proceeding with current plan."
+              break
+            fi
+          done
+
+          if [ "${TF_ACTION}" != "plan" ]; then
+            if [ ! -f tfplan.json ]; then
+              echo "❌ tfplan.json missing after plan execution"
+              exit 1
+            fi
+
+            ADDS=$(jq '[.resource_changes[]? | select(.change.actions | index("create"))] | length' tfplan.json)
+            CHANGES=$(jq '[.resource_changes[]? | select(.change.actions | index("update"))] | length' tfplan.json)
+            DESTROYS=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan.json)
+
+            echo "📊 Planned changes:"
+            echo "  - Create: ${ADDS}"
+            echo "  - Update: ${CHANGES}"
+            echo "  - Delete: ${DESTROYS}"
+
+            echo "adds=${ADDS}" >> "$GITHUB_OUTPUT"
+            echo "changes=${CHANGES}" >> "$GITHUB_OUTPUT"
+            echo "destroys=${DESTROYS}" >> "$GITHUB_OUTPUT"
+            echo "plan-file=tfplan.binary" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pre-remediation (firewall + VMSS)
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+            set -euo pipefail
+
+            echo "🛡️  Running pre-remediation guard rails (firewall detach + VMSS import)..."
+
+            pwsh -NoLogo -NoProfile -File ../scripts/terraform/pre-remediation.ps1 \
+              -PlanPath tfplan.json \
+              -PlanOutputPath tfplan.binary \
+              -TerraformDirectory "${PWD}" \
+              -SubscriptionId "${ARM_SUBSCRIPTION_ID}" \
+              -ResourceGroupName "${EFFECTIVE_RESOURCE_GROUP_NAME}" \
+              -PrimaryLocation "${EFFECTIVE_PRIMARY_LOCATION}" \
+              -VarFile "${TF_VAR_FILE_ABS:-}" \
+              -LocationOverride "${LOCATION:-}" \
+              -FabricCapacityLocation "${FABRIC_CAPACITY_LOCATION:-}" \
+              -JumpVmDefinition "${TF_VAR_jumpvm_definition:-}" \
+              -AiFoundryWaitSeconds "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" \
+              -AiSearchWaitSeconds "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" \
+              -ReplaceResources "${REPLACE_RESOURCES:-}" | tee pre-remediation.log
+
+            echo "✅ Pre-remediation step completed"
+
+      - name: Pre-deployment - Remove stale diagnostic settings
+        if: env.TF_ACTION == 'apply'
+        env:
+          DIAG_API_VERSION: "2021-05-01-preview"
+        run: |
+          set -euo pipefail
+          echo "🧹 Removing stale diagnostic settings with reused names..."
+
+          # Use EFFECTIVE_RESOURCE_GROUP_NAME from validation step (already calculated with correct precedence)
+          RESOURCE_GROUP_NAME="${EFFECTIVE_RESOURCE_GROUP_NAME:-}"
+          
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ EFFECTIVE_RESOURCE_GROUP_NAME not set; cannot determine target resource group"
+            exit 1
+          fi
+          
+          echo "🎯 Using resource group: ${RESOURCE_GROUP_NAME}"
+
+          RG_LOWER=$(echo "${RESOURCE_GROUP_NAME}" | tr '[:upper:]' '[:lower:]')
+
+          echo "🔎 Querying existing diagnostic settings in subscription ${ARM_SUBSCRIPTION_ID}..."
+          RAW_RESPONSE=$(az rest --method get \
+            --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.Insights/diagnosticSettings?api-version=${DIAG_API_VERSION}" \
+            --output json)
+
+          if [ -z "${RAW_RESPONSE}" ] || [ "${RAW_RESPONSE}" = "null" ]; then
+            echo "ℹ️ No diagnostic settings returned"
+            exit 0
+          fi
+
+          STALE_IDS=$(echo "${RAW_RESPONSE}" | jq -r --arg rg "${RG_LOWER}" '
+            [.value[]?
+              | select(((.properties.scope? // .properties.resourceUri? // "") | ascii_downcase) | contains("/resourcegroups/" + $rg + "/"))
+              | select((.name? // "") != "")
+              | select(
+                  (.name | test("^sendTo(LogAnalytics|AppInsights|EventHub)-"; "i"))
+                  or ((.id? // "") | test("\\|sendTo(LogAnalytics|AppInsights|EventHub)-"; "i"))
+                )
+              | .id
+            ]
+            | unique
+            | .[]'
+          )
+
+          if [ -z "${STALE_IDS}" ]; then
+            echo "✅ No stale diagnostic settings found"
+            exit 0
+          fi
+
+          echo "⚠️ Found stale diagnostic settings that may conflict with Terraform:"
+          echo "${STALE_IDS}" | sed 's/^/  - /'
+
+          while IFS= read -r DIAG_ID; do
+            if [ -z "${DIAG_ID}" ]; then
+              continue
+            fi
+            echo "🗑️ Deleting ${DIAG_ID}"
+            az rest --method delete --url "https://management.azure.com${DIAG_ID}?api-version=${DIAG_API_VERSION}" >/dev/null
+          done <<< "${STALE_IDS}"
+
+          echo "✅ Stale diagnostic settings removed"
+          echo "⏳ Waiting 60 seconds for diagnostic setting deletions to propagate..."
+          sleep 60
+
+      - name: Terraform apply
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🚀 Applying Terraform plan with retry logic..."
+          echo ""
+          echo "⚙️  Using -parallelism=1 to prevent Azure 409 Conflict errors on networking resources"
+          echo "   This forces sequential resource provisioning to avoid 'AnotherOperationInProgress' errors"
+          echo "   Trade-off: Deployment time increases by ~30% but prevents NSG association failures"
+          echo ""
+          
+          MAX_RETRIES=3  # Increased from 2 to 3 for better soft-delete handling
+          RETRY_COUNT=0
+          RETRY_DELAY=90  # Increased from 60 to 90 seconds for purge propagation
+          
+          # Check if pre-remediation modified state (imported resources)
+          # If SKIP_SAVED_PLAN=true, don't use tfplan.binary (embeds stale state snapshot)
+          if [ "${SKIP_SAVED_PLAN:-false}" = "true" ]; then
+            echo "ℹ️  Pre-remediation imported resources into state"
+            echo "   Skipping saved plan file (contains stale state snapshot)"
+            echo "   Running terraform apply -auto-approve with all variables to use current state"
+            
+            # Build apply arguments with all required variables (same as used in plan/import)
+            APPLY_ARGS="-input=false -auto-approve -parallelism=1"
+            [ -n "${TF_VAR_FILE_ABS:-}" ] && APPLY_ARGS="$APPLY_ARGS -var-file=${TF_VAR_FILE_ABS}"
+            [ -n "${LOCATION:-}" ] && APPLY_ARGS="$APPLY_ARGS -var location=${LOCATION}"
+            [ -n "${EFFECTIVE_RESOURCE_GROUP_NAME:-}" ] && APPLY_ARGS="$APPLY_ARGS -var resource_group_name=${EFFECTIVE_RESOURCE_GROUP_NAME}"
+            [ -n "${FABRIC_CAPACITY_LOCATION:-}" ] && APPLY_ARGS="$APPLY_ARGS -var fabric_capacity_location=${FABRIC_CAPACITY_LOCATION}"
+            [ -n "${TF_VAR_jumpvm_definition:-}" ] && APPLY_ARGS="$APPLY_ARGS -var jumpvm_definition=${TF_VAR_jumpvm_definition}"
+            [ -n "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && APPLY_ARGS="$APPLY_ARGS -var ai_foundry_identity_wait_seconds=${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+            [ -n "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && APPLY_ARGS="$APPLY_ARGS -var ai_search_identity_wait_seconds=${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+          else
+            echo "ℹ️  Using saved plan file from initial planning step"
+            APPLY_ARGS="-input=false -auto-approve -parallelism=1 tfplan.binary"
+          fi
+          
+          # First attempt with plan (or without if state was modified)
+          echo "📍 Apply attempt 1 of $((MAX_RETRIES + 1))"
+          if terraform apply ${APPLY_ARGS} 2>&1 | tee /tmp/apply-output-1.log; then
+            echo "✅ Terraform apply completed successfully"
+            exit 0
+          fi
+          
+          # Capture the error
+          LAST_ERROR=$(cat /tmp/apply-output-1.log 2>/dev/null || echo "")
+          
+          # Determine if error is retryable
+          RETRYABLE_ERROR=false
+          ERROR_TYPE="unknown"
+          
+          # Check for CustomDomainInUse errors (soft-delete conflicts)
+          if echo "${LAST_ERROR}" | grep -q "CustomDomainInUse"; then
+            RETRYABLE_ERROR=true
+            ERROR_TYPE="CustomDomainInUse"
+            echo "⚠️ Detected soft-delete conflict (CustomDomainInUse)"
+            echo "   This requires waiting for Azure backend purge propagation"
+          fi
+          
+          # Check for Azure RetryableError (transient API issues)
+          if echo "${LAST_ERROR}" | grep -q "RetryableError"; then
+            RETRYABLE_ERROR=true
+            ERROR_TYPE="RetryableError"
+            echo "⚠️ Detected Azure RetryableError (transient API issue)"
+            echo "   This indicates temporary Azure service issues that may resolve on retry"
+          fi
+          
+          # Check for OperationNotAllowed - Rolling Upgrade in progress
+          if echo "${LAST_ERROR}" | grep -q "OperationNotAllowed.*Rolling Upgrade"; then
+            RETRYABLE_ERROR=true
+            ERROR_TYPE="OperationNotAllowed"
+            echo "⚠️ Detected OperationNotAllowed (Rolling Upgrade in progress)"
+            echo "   This indicates VMSS has active rolling upgrade that must be cancelled"
+          fi
+          
+          # Check for PublicIPAddressCannotBeDeleted
+          if echo "${LAST_ERROR}" | grep -q "PublicIPAddressCannotBeDeleted"; then
+            RETRYABLE_ERROR=true
+            ERROR_TYPE="PublicIPAddressCannotBeDeleted"
+            echo "⚠️ Detected PublicIPAddressCannotBeDeleted"
+            echo "   This indicates PIP is still attached to a resource (likely Firewall)"
+          fi
+          
+          # Exit if error is not retryable
+          if [ "${RETRYABLE_ERROR}" = "false" ]; then
+            echo "❌ Unexpected apply failure detected"
+            echo "   Pre-remediation should have prevented this error."
+            echo "   This may indicate a gap in pre-remediation logic or a new error type."
+            echo ""
+            echo "📋 Error details:"
+            echo "${LAST_ERROR}"
+            echo ""
+            echo "💡 Common causes:"
+            echo "   - New Azure API behavior not covered by pre-remediation"
+            echo "   - Race condition in Azure resource provisioning"
+            echo "   - Network or authentication issues"
+            echo ""
+            exit 1
+          fi
+          
+          # Retry loop for retryable errors (soft-delete conflicts and Azure RetryableErrors)
+          RETRY_COUNT=1
+          while [ $RETRY_COUNT -le $MAX_RETRIES ]; do
+            echo "⚠️ Retry attempt $RETRY_COUNT of $MAX_RETRIES for ${ERROR_TYPE}"
+            
+            # Handle CustomDomainInUse-specific logic (purge soft-deleted accounts)
+            if [ "${ERROR_TYPE}" = "CustomDomainInUse" ]; then
+              # Re-purge any remaining soft-deleted Cognitive Services accounts
+              DELETED_JSON=$(az rest --method get --url "https://management.azure.com/subscriptions/${ARM_SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2023-05-01" 2>/dev/null || echo '{"value":[]}')
+              DELETED_COUNT=$(echo "${DELETED_JSON}" | jq '.value | length' 2>/dev/null || echo "0")
+              
+              if [ "${DELETED_COUNT}" -gt 0 ]; then
+                echo "   Found ${DELETED_COUNT} soft-deleted account(s), purging now..."
+                echo "${DELETED_JSON}" | jq -r '.value[] | .name' 2>/dev/null | while read -r ACCOUNT_NAME; do
+                  [ -z "${ACCOUNT_NAME}" ] && continue
+                  echo "   🔨 Purging: ${ACCOUNT_NAME}"
+                  az cognitiveservices account purge \
+                    --name "${ACCOUNT_NAME}" \
+                    --resource-group "${EFFECTIVE_RESOURCE_GROUP_NAME:-rg-ai-lz-tf-eastus2-dev-001}" \
+                    --location "${EFFECTIVE_PRIMARY_LOCATION:-eastus2}" >/dev/null 2>&1 || echo "   ⚠️ Purge command failed (may already be purging)"
+                done
+                
+                echo "   ⏳ Waiting additional 120 seconds for purge propagation..."
+                sleep 120
+              else
+                echo "   ℹ️ No soft-deleted accounts found (purge may have completed)"
+              fi
+            fi
+            
+            # Handle OperationNotAllowed - Rolling Upgrade (cancel rolling upgrades)
+            if [ "${ERROR_TYPE}" = "OperationNotAllowed" ]; then
+              echo "   🔄 Attempting to cancel VMSS rolling upgrades..."
+              # Extract VMSS name from error message
+              VMSS_NAME=$(echo "${LAST_ERROR}" | grep -oP 'Virtual Machine Scale Set Name: "\K[^"]+' || echo "")
+              if [ -n "${VMSS_NAME}" ]; then
+                echo "   📍 Found VMSS: ${VMSS_NAME}"
+                VMSS_RESOURCE_ID="/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/${EFFECTIVE_RESOURCE_GROUP_NAME}/providers/Microsoft.Compute/virtualMachineScaleSets/${VMSS_NAME}"
+                CANCEL_URI="https://management.azure.com${VMSS_RESOURCE_ID}/rollingUpgrades/cancel?api-version=2023-09-01"
+                
+                az rest --method post --url "${CANCEL_URI}" 2>/dev/null && echo "   ✅ Rolling upgrade cancel request sent" || echo "   ℹ️ No active rolling upgrade (or already cancelled)"
+                echo "   ⏳ Waiting 45 seconds for rolling upgrade cancellation..."
+                sleep 45
+              else
+                echo "   ⚠️ Could not extract VMSS name from error. Waiting 30s before retry..."
+                sleep 30
+              fi
+            fi
+            
+            # Handle PublicIPAddressCannotBeDeleted (detach from Firewall)
+            if [ "${ERROR_TYPE}" = "PublicIPAddressCannotBeDeleted" ]; then
+              echo "   🔥 Attempting to destroy Firewall to release PIP..."
+              cd "${TF_WORKING_DIR}"
+              
+              # Build destroy arguments
+              DESTROY_ARGS="-target=module.firewall[0] -auto-approve -input=false"
+              [ -n "${TF_VAR_FILE_ABS:-}" ] && DESTROY_ARGS="${DESTROY_ARGS} -var-file=${TF_VAR_FILE_ABS}"
+              [ -n "${LOCATION:-}" ] && DESTROY_ARGS="${DESTROY_ARGS} -var location=${LOCATION}"
+              [ -n "${EFFECTIVE_RESOURCE_GROUP_NAME:-}" ] && DESTROY_ARGS="${DESTROY_ARGS} -var resource_group_name=${EFFECTIVE_RESOURCE_GROUP_NAME}"
+              
+              terraform destroy ${DESTROY_ARGS} && echo "   ✅ Firewall destroyed, PIP released" || echo "   ⚠️ Firewall destroy failed"
+              echo "   ⏳ Waiting 60 seconds for PIP deallocation..."
+              sleep 60
+            fi
+            
+            # For RetryableError, just wait with exponential backoff (no purge needed)
+            if [ "${ERROR_TYPE}" = "RetryableError" ]; then
+              echo "   ⏳ Waiting ${RETRY_DELAY} seconds for Azure backend to recover..."
+            fi
+            
+            echo "⚠️ Apply failed, waiting ${RETRY_DELAY}s before regenerating plan for retry $((RETRY_COUNT + 1))..."
+            sleep $RETRY_DELAY
+            
+            echo "📍 Regenerating plan for attempt $((RETRY_COUNT + 1)) of $((MAX_RETRIES + 1))"
+            
+            # Set Terraform variables from workflow inputs
+            [ -n "${LOCATION:-}" ] && export TF_VAR_location="${LOCATION}"
+            [ -n "${RESOURCE_GROUP_NAME:-}" ] && export TF_VAR_resource_group_name="${RESOURCE_GROUP_NAME}"
+            [ -n "${FABRIC_CAPACITY_LOCATION:-}" ] && export TF_VAR_fabric_capacity_location="${FABRIC_CAPACITY_LOCATION}"
+            [ -n "${POWER_PLATFORM_LOCATION:-}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ] && export TF_VAR_power_platform_location="${POWER_PLATFORM_LOCATION}"
+            [ -n "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && export TF_VAR_ai_foundry_identity_wait_seconds="${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+            [ -n "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ] && export TF_VAR_ai_search_identity_wait_seconds="${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE}"
+            
+            # Rebuild plan arguments
+            PLAN_ARGS=("-input=false" "-lock=false")
+            [ -n "${TF_VAR_FILE_ABS:-}" ] && PLAN_ARGS+=("-var-file=${TF_VAR_FILE_ABS}")
+            add_var_override() {
+              local key="$1"
+              local value="$2"
+              if [ -n "${value}" ]; then
+                PLAN_ARGS+=("-var")
+                PLAN_ARGS+=("${key}=${value}")
+              fi
+            }
+
+            add_var_override "location" "${LOCATION:-}"
+            add_var_override "resource_group_name" "${RESOURCE_GROUP_NAME:-}"
+            add_var_override "fabric_capacity_location" "${FABRIC_CAPACITY_LOCATION:-}"
+            add_var_override "jumpvm_definition" "${TF_VAR_jumpvm_definition:-}"
+            if [ -n "${POWER_PLATFORM_LOCATION:-}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+              add_var_override "power_platform_location" "${POWER_PLATFORM_LOCATION}"
+            fi
+            add_var_override "ai_foundry_identity_wait_seconds" "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}"
+            add_var_override "ai_search_identity_wait_seconds" "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}"
+            
+            # Handle resource replacement
+            if [ -n "${REPLACE_RESOURCES:-}" ] && [ "${REPLACE_RESOURCES}" != "" ]; then
+              IFS=',' read -ra REPLACE_ARRAY <<< "${REPLACE_RESOURCES}"
+              for resource in "${REPLACE_ARRAY[@]}"; do
+                resource=$(echo "$resource" | xargs)
+                if [ -n "$resource" ]; then
+                  PLAN_ARGS+=("-replace")
+                  PLAN_ARGS+=("${resource}")
+                fi
+              done
+            fi
+            
+            PLAN_ARGS+=("-out=tfplan.binary")
+            
+            # Regenerate plan
+            if ! terraform plan "${PLAN_ARGS[@]}"; then
+              echo "❌ Plan regeneration failed"
+              if [ $RETRY_COUNT -ge $MAX_RETRIES ]; then
+                echo "❌ Terraform apply failed after $((MAX_RETRIES + 1)) attempts"
+                exit 1
+              fi
+              RETRY_COUNT=$((RETRY_COUNT + 1))
+              RETRY_DELAY=$((RETRY_DELAY * 2))
+              continue
+            fi
+            
+            echo "✅ Fresh plan generated, attempting apply..."
+            if terraform apply -input=false -auto-approve tfplan.binary 2>&1 | tee /tmp/apply-output.log; then
+              echo "✅ Terraform apply completed successfully after soft-delete retry"
+              exit 0
+            fi
+            
+            # Capture error for next iteration
+            LAST_ERROR=$(cat /tmp/apply-output.log 2>/dev/null || echo "")
+            
+            # Check if error is still retryable (CustomDomainInUse or RetryableError)
+            STILL_RETRYABLE=false
+            if echo "${LAST_ERROR}" | grep -q "CustomDomainInUse"; then
+              STILL_RETRYABLE=true
+              ERROR_TYPE="CustomDomainInUse"
+            elif echo "${LAST_ERROR}" | grep -q "RetryableError"; then
+              STILL_RETRYABLE=true
+              ERROR_TYPE="RetryableError"
+            elif echo "${LAST_ERROR}" | grep -q "OperationNotAllowed.*Rolling Upgrade"; then
+              STILL_RETRYABLE=true
+              ERROR_TYPE="OperationNotAllowed"
+            elif echo "${LAST_ERROR}" | grep -q "PublicIPAddressCannotBeDeleted"; then
+              STILL_RETRYABLE=true
+              ERROR_TYPE="PublicIPAddressCannotBeDeleted"
+            fi
+            
+            if [ "${STILL_RETRYABLE}" = "false" ]; then
+              echo "❌ Different error encountered during retry (not retryable)"
+              echo "${LAST_ERROR}"
+              exit 1
+            fi
+            
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            # Exponential backoff, but cap at 180 seconds for soft-delete propagation
+            RETRY_DELAY=$((RETRY_DELAY < 180 ? RETRY_DELAY * 2 : 180))
+          done
+          
+          echo "❌ Terraform apply failed after $((MAX_RETRIES + 1)) attempts"
+          if [ "${ERROR_TYPE}" = "CustomDomainInUse" ]; then
+            echo "   Error type: CustomDomainInUse (soft-delete conflict)"
+            echo "   Soft-delete purge still not fully propagated after all retries"
+            echo "   You may need to wait longer and re-run the deployment"
+          elif [ "${ERROR_TYPE}" = "RetryableError" ]; then
+            echo "   Error type: RetryableError (transient Azure API issue)"
+            echo "   Azure RetryableError persisted after all retries"
+            echo "   This may indicate sustained Azure service issues or quota/capacity constraints"
+            echo "   Check Azure Service Health and retry deployment after service recovery"
+          elif [ "${ERROR_TYPE}" = "OperationNotAllowed" ]; then
+            echo "   Error type: OperationNotAllowed (Rolling Upgrade in progress)"
+            echo "   VMSS rolling upgrade could not be cancelled automatically"
+            echo "   Manual intervention: Cancel rolling upgrade via Azure CLI:"
+            echo "   az vmss rolling-upgrade cancel --name <vmss-name> --resource-group ${EFFECTIVE_RESOURCE_GROUP_NAME}"
+          elif [ "${ERROR_TYPE}" = "PublicIPAddressCannotBeDeleted" ]; then
+            echo "   Error type: PublicIPAddressCannotBeDeleted (PIP still attached)"
+            echo "   Public IP could not be detached from Firewall automatically"
+            echo "   Manual intervention: Detach Public IP via Azure Portal or run:"
+            echo "   terraform destroy -target=module.firewall[0] -auto-approve"
+          fi
+          exit 1
+
+      - name: Terraform destroy
+        if: env.TF_ACTION == 'destroy'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "💥 Executing Terraform destroy..."
+          if terraform apply -input=false -auto-approve tfplan.binary; then
+            echo "✅ Terraform destroy completed successfully"
+          else
+            echo "❌ Terraform destroy failed"
+            exit 1
+          fi
+
+      - name: Capture Terraform outputs
+        if: env.TF_ACTION == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "📤 Capturing Terraform outputs..."
+          if terraform output -json > terraform-outputs.json; then
+            echo "✅ Terraform outputs captured"
+          else
+            echo "⚠️ No outputs available or error capturing outputs"
+            echo "{}" > terraform-outputs.json
+          fi
+
+      - name: Security hardening - Disable Storage Account shared key access
+        if: env.TF_ACTION == 'apply'
+        run: |
+          set -euo pipefail
+          echo "🔒 Applying security hardening to Storage Account..."
+          
+          # Determine resource group name from workflow input or extract from tfvars
+          if [ -n "${TF_VAR_resource_group_name:-}" ]; then
+            RESOURCE_GROUP_NAME="${TF_VAR_resource_group_name}"
+            echo "Using resource group from workflow parameter: ${RESOURCE_GROUP_NAME}"
+          else
+            RESOURCE_GROUP_NAME=$(grep -E '^\s*resource_group_name\s*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/')
+            echo "Using resource group from tfvars file: ${RESOURCE_GROUP_NAME}"
+          fi
+          
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Resource group name not found in workflow input or tfvars file"
+            exit 1
+          fi
+          
+          # Extract Storage Account details from tfvars
+          STORAGE_ACCOUNT_NAME=$(grep -A 20 'genai_storage_account_definition' "${TF_VAR_FILE_ABS}" | grep 'name' | head -1 | sed 's/.*= *"\([^"]*\)".*/\1/')
+          
+          if [ -z "${STORAGE_ACCOUNT_NAME}" ]; then
+            echo "⚠️ Storage Account name not found in variable file, skipping shared key hardening"
+            exit 0
+          fi
+          
+          echo "📦 Storage Account: ${STORAGE_ACCOUNT_NAME}"
+          echo "📦 Resource Group: ${RESOURCE_GROUP_NAME}"
+          
+          # Check if Storage Account exists and is accessible
+          if ! ACCOUNT_INFO=$(az storage account show --name "${STORAGE_ACCOUNT_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" 2>&1); then
+            if echo "$ACCOUNT_INFO" | grep -qi "not found\|could not be found"; then
+              echo "⚠️ Storage Account not found or not deployed, skipping shared key hardening"
+            else
+              echo "⚠️ Storage Account exists but is not accessible (possibly from previous deployment with shared key disabled)"
+              echo "⚠️ This is expected behavior - Terraform will manage the account. Skipping hardening step."
+            fi
+            exit 0
+          fi
+          
+          # Check current shared key access setting
+          CURRENT_SETTING=$(echo "$ACCOUNT_INFO" | jq -r '.allowSharedKeyAccess // "true"')
+          
+          echo "Current shared key access setting: ${CURRENT_SETTING}"
+          
+          if [ "${CURRENT_SETTING}" = "true" ]; then
+            echo "🔐 Disabling shared key access for enhanced security..."
+            
+            # Disable shared key access
+            az storage account update \
+              --name "${STORAGE_ACCOUNT_NAME}" \
+              --resource-group "${RESOURCE_GROUP_NAME}" \
+              --allow-shared-key-access false
+            
+            # Verify the change
+            UPDATED_SETTING=$(az storage account show \
+              --name "${STORAGE_ACCOUNT_NAME}" \
+              --resource-group "${RESOURCE_GROUP_NAME}" \
+              --query "allowSharedKeyAccess" \
+              --output tsv)
+            
+            if [ "${UPDATED_SETTING}" = "false" ]; then
+              echo "✅ Shared key access successfully disabled"
+              echo "✅ Storage Account is now RBAC-only (Microsoft Entra ID authentication required)"
+            else
+              echo "❌ Failed to disable shared key access"
+              exit 1
+            fi
+          else
+            echo "✅ Shared key access already disabled"
+          fi
+          
+          echo ""
+          echo "🛡️ Security Compliance:"
+          echo "  ✓ Storage Account uses Microsoft Entra ID authentication only"
+          echo "  ✓ Shared key authorization disabled"
+          echo "  ✓ Compliant with security best practices"
+
+      - name: Post-deployment - Disable Key Vault public access
+        if: env.TF_ACTION == 'apply'
+        run: |
+          set -euo pipefail
+          echo "🔒 Re-securing Key Vault by disabling public network access..."
+          
+          # Determine resource group name from workflow input or extract from tfvars
+          if [ -n "${TF_VAR_resource_group_name:-}" ]; then
+            RESOURCE_GROUP_NAME="${TF_VAR_resource_group_name}"
+          else
+            RESOURCE_GROUP_NAME=$(grep -E '^\s*resource_group_name\s*=' "${TF_VAR_FILE_ABS}" | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/')
+          fi
+          
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Resource group name not found in workflow input or tfvars file"
+            exit 1
+          fi
+          
+          KV_NAME="${KEY_VAULT_NAME:-}"
+          KEY_VAULT_MODIFIED="${KEY_VAULT_ACCESS_MODIFIED:-false}"
+          KEY_VAULT_DEFAULT_ACTION_MODIFIED="${KEY_VAULT_DEFAULT_ACTION_MODIFIED:-false}"
+          ORIGINAL_DEFAULT_ACTION="${KEY_VAULT_ORIGINAL_DEFAULT_ACTION:-}"
+          
+          if [ "${KEY_VAULT_MODIFIED}" != "true" ]; then
+            echo "ℹ️ Key Vault access was not modified during pre-deployment, skipping post-deployment hardening"
+            exit 0
+          fi
+          
+          if [ -z "${KV_NAME}" ]; then
+            echo "⚠️ Key Vault name not set, skipping post-deployment hardening"
+            exit 0
+          fi
+          
+          echo "🔒 Disabling public access for Key Vault: ${KV_NAME}"
+          
+          # Disable public network access
+          az keyvault update \
+            --name "${KV_NAME}" \
+            --resource-group "${RESOURCE_GROUP_NAME}" \
+            --public-network-access Disabled
+          
+          # Verify the change
+          FINAL_ACCESS=$(az keyvault show \
+            --name "${KV_NAME}" \
+            --resource-group "${RESOURCE_GROUP_NAME}" \
+            --query "properties.publicNetworkAccess" \
+            -o tsv)
+          
+          if [ "${FINAL_ACCESS}" = "Disabled" ]; then
+            echo "✅ Public network access successfully disabled"
+            echo "✅ Key Vault is now private endpoint only"
+          else
+            echo "❌ Failed to disable public network access"
+            exit 1
+          fi
+
+          if [ "${KEY_VAULT_DEFAULT_ACTION_MODIFIED}" = "true" ] && [ -n "${ORIGINAL_DEFAULT_ACTION}" ]; then
+            echo "🔄 Restoring Key Vault network ACL default action to ${ORIGINAL_DEFAULT_ACTION}"
+            az keyvault update \
+              --name "${KV_NAME}" \
+              --resource-group "${RESOURCE_GROUP_NAME}" \
+              --default-action "${ORIGINAL_DEFAULT_ACTION}" \
+              --bypass AzureServices >/dev/null
+            echo "✅ Network ACL default action restored"
+          fi
+          
+          echo ""
+          echo "🛡️ Security Compliance:"
+          echo "  ✓ Key Vault accessible only via private endpoint"
+          echo "  ✓ Public network access disabled"
+          echo "  ✓ Zero Trust architecture enforced"
+
+      - name: Post-deployment - Restore backend storage network configuration
+        if: always() && env.BACKEND_NETWORK_ACCESS_MODIFIED == 'true'
+        run: |
+          set -euo pipefail
+          echo "🔒 Restoring original backend storage account network configuration..."
+          
+          ORIGINAL_PUBLIC_ACCESS="${BACKEND_ORIGINAL_PUBLIC_ACCESS:-Disabled}"
+          ORIGINAL_DEFAULT_ACTION="${BACKEND_ORIGINAL_DEFAULT_ACTION:-Deny}"
+          
+          echo "📋 Restoring configuration:"
+          echo "  - Public Network Access: ${ORIGINAL_PUBLIC_ACCESS}"
+          echo "  - Default Action: ${ORIGINAL_DEFAULT_ACTION}"
+          
+          if az storage account update \
+            --name "${TERRAFORM_BACKEND_SA}" \
+            --resource-group "${TERRAFORM_BACKEND_RG}" \
+            --public-network-access "${ORIGINAL_PUBLIC_ACCESS}" \
+            --default-action "${ORIGINAL_DEFAULT_ACTION}" \
+            --output none 2>/dev/null; then
+            echo "✅ Backend storage network configuration restored"
+            
+            # Verify the restoration
+            FINAL_CONFIG=$(az storage account show \
+              --name "${TERRAFORM_BACKEND_SA}" \
+              --resource-group "${TERRAFORM_BACKEND_RG}" \
+              --query '{publicAccess: publicNetworkAccess, defaultAction: networkRuleSet.defaultAction}' \
+              -o json 2>/dev/null || echo '{}')
+            
+            FINAL_PUBLIC=$(echo "${FINAL_CONFIG}" | jq -r '.publicAccess // "Unknown"')
+            FINAL_ACTION=$(echo "${FINAL_CONFIG}" | jq -r '.defaultAction // "Unknown"')
+            
+            echo ""
+            echo "🛡️ Final backend storage security state:"
+            echo "  ✓ Public Network Access: ${FINAL_PUBLIC}"
+            echo "  ✓ Default Action: ${FINAL_ACTION}"
+            echo "  ✓ Network security restored to original state"
+          else
+            echo "⚠️  Failed to restore original network configuration"
+            echo "ℹ️  Backend storage may still have public access enabled"
+            echo "ℹ️  Manual review recommended"
+          fi
+
+      - name: Summarize results
+        if: always()
+        run: |
+          echo "### Terraform ${TF_ACTION^} Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Working directory: \`${TF_WORKING_DIR}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${TF_VAR_FILE}" ] && [ "${TF_VAR_FILE}" != "" ]; then
+            echo "- Variable file: \`${TF_VAR_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Variable file: _(not supplied)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${LOCATION}" ]; then
+            echo "- Global location override: \`${LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Global location override: _(using Terraform default)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            echo "- Resource group name override: \`${RESOURCE_GROUP_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Resource group name override: _(using Terraform default)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${FABRIC_CAPACITY_LOCATION}" ]; then
+            echo "- Fabric Capacity location override: \`${FABRIC_CAPACITY_LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Fabric Capacity location override: _(using Terraform default)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            echo "- Power Platform location override: \`${POWER_PLATFORM_LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Power Platform location override: _(using Terraform default: unitedstates)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ]; then
+            echo "- AI Foundry identity wait override: \`${AI_FOUNDRY_IDENTITY_WAIT_SECONDS_OVERRIDE}s\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE:-}" ]; then
+            echo "- AI Search identity wait override: \`${AI_SEARCH_IDENTITY_WAIT_SECONDS_OVERRIDE}s\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${REPLACE_RESOURCES:-}" ]; then
+            echo "- Replace resources: \`${REPLACE_RESOURCES}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- Environment: \`${{ inputs.environment }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          if [ -n "${{ steps.plan.outputs.adds }}" ]; then
+            echo "#### Planned Changes" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 🆕 Create: **${{ steps.plan.outputs.adds }}**" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 🔄 Update: **${{ steps.plan.outputs.changes }}**" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 🗑️ Delete: **${{ steps.plan.outputs.destroys }}**" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          if [ "${TF_ACTION}" = "plan" ]; then
+            echo "✅ **Status**: Plan generated successfully. Review the uploaded artifacts." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${TF_ACTION}" = "apply" ]; then
+            if [ -f "${TF_WORKING_DIR}/terraform-outputs.json" ]; then
+              echo "✅ **Status**: Apply completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "#### Terraform Outputs" >> "$GITHUB_STEP_SUMMARY"
+              jq -r 'to_entries | map("- " + .key + ": `" + (if (.value.value | type) == "string" then .value.value else (.value.value | tostring) end) + "`") | .[]' "${TF_WORKING_DIR}/terraform-outputs.json" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "✅ **Status**: Apply completed (no outputs)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${TF_ACTION}" = "destroy" ]; then
+            echo "✅ **Status**: Destroy completed successfully" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Resources have been destroyed. This action cannot be undone." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          # Security Scanning Results Section
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 🔒 Security Scanning Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          # Checkov Results
+          CHECKOV_PASSED="${{ needs.security-scanning.outputs.checkov_passed }}"
+          CHECKOV_FAILED="${{ needs.security-scanning.outputs.checkov_failed }}"
+          
+          if [ "${CHECKOV_PASSED}" = "true" ]; then
+            echo "- ✅ **Checkov Security Analysis:** Passed (${{ needs.security-scanning.outputs.checkov_passed_count }} checks)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "${CHECKOV_FAILED}" ] && [ "${CHECKOV_FAILED}" != "0" ]; then
+            echo "- ⚠️ **Checkov Security Analysis:** ${CHECKOV_FAILED} findings detected" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ℹ️ **Checkov Security Analysis:** Not executed or results unavailable" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          # Note: Terraform Format and Validate checks are performed within the terraform job
+          # They are no longer part of the security-scanning job to avoid duplication
+          
+          # Secret Detection Results
+          SECRET_SCAN_PASSED="${{ needs.security-scanning.outputs.secret_scan_passed }}"
+          SECRETS_FOUND="${{ needs.security-scanning.outputs.secrets_found }}"
+          
+          if [ "${SECRET_SCAN_PASSED}" = "true" ]; then
+            echo "- ✅ **Secret Detection:** No secrets found" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "${SECRETS_FOUND}" ] && [ "${SECRETS_FOUND}" != "0" ]; then
+            echo "- ⚠️ **Secret Detection:** ${SECRETS_FOUND} potential secrets detected" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ℹ️ **Secret Detection:** Not executed or results unavailable" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          # Overall Security Status
+          SECURITY_FINDINGS="${{ needs.security-scanning.outputs.security_findings }}"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          if [ -n "${SECURITY_FINDINGS}" ] && [ "${SECURITY_FINDINGS}" != "0" ]; then
+            echo "**Overall Security Status:** ⚠️ ${SECURITY_FINDINGS} findings require attention" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Action Required:**" >> "$GITHUB_STEP_SUMMARY"
+            echo "1. Review the detailed security scan results in workflow logs" >> "$GITHUB_STEP_SUMMARY"
+            echo "2. Download the Checkov artifacts for offline analysis" >> "$GITHUB_STEP_SUMMARY"
+            echo "3. Address critical and high-severity findings before production deployment" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Overall Security Status:** ✅ All security scans passed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload plan artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ format('terraform-{0}-artifacts', inputs.action) }}
+          path: |
+            ${{ env.TF_WORKING_DIR }}/tfplan.binary
+            ${{ env.TF_WORKING_DIR }}/tfplan.json
+            ${{ env.TF_WORKING_DIR }}/terraform-outputs.json
+          if-no-files-found: ignore

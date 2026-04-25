@@ -1,0 +1,396 @@
+# =============================================================================
+# Deploy Insights API to Azure Container Apps
+# =============================================================================
+# Compatible with ACA-based serverless GitHub runners (no Docker-in-Docker)
+# Uses ACR Build (cloud-based) - temporarily enables ACR public access for build
+#
+# IMPORTANT: This workflow does NOT support Docker local builds on ACA runners
+# because Container Apps Jobs run with security restrictions that prevent sudo
+# and privileged container access required for Docker-in-Docker.
+# =============================================================================
+
+name: Deploy Insights API to Azure Container Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Optional image tag override (default: latest)"
+        required: false
+      force_rebuild:
+        description: "Set to true to force fresh ACR build"
+        required: false
+        type: boolean
+  push:
+    paths:
+      - 'ai-foundry-agents/insights-agent/**'
+      - '.github/workflows/deploy-insights-api.yml'
+    branches:
+      - bahramr/testing
+
+concurrency:
+  group: deploy-intake-api-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  id-token: write    # for OIDC federation (workload identity)
+  contents: read
+
+env:
+  RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+  LOCATION: ${{ vars.LOCATION }}
+  CONTAINER_APP_NAME: ${{ vars.CONTAINER_APP_NAME || 'insights-agent-api' }}
+  CONTAINER_APP_ENV_NAME: ${{ vars.CONTAINER_APP_ENV_NAME }}
+  ACR_NAME: ${{ vars.ACR_NAME }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'insights-agent-api' }}
+  PYTHON_VERSION: ${{ vars.PYTHON_VERSION || '3.11' }}
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: [self-hosted, mcaps-microsoft-ai-first-migrate-insights-agent]
+    timeout-minutes: 45
+    environment:
+      name: rg-ai-lz-bicep-int-eastus2-v1_9_7
+      url: ${{ steps.ca.outputs.fqdn }}
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python (for any pre-build tooling)
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Check Azure CLI
+        run: |
+          # ACA runners have Azure CLI pre-installed
+          if command -v az &> /dev/null; then
+            echo "✅ Azure CLI installed: $(az version --query '\"azure-cli\"' -o tsv)"
+          else
+            echo "❌ Azure CLI not found - this is unexpected for ACA runners"
+            echo "The runner image should include Azure CLI. Check the Dockerfile."
+            exit 1
+          fi
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          allow-no-subscriptions: false
+
+      - name: Verify Azure Identity
+        run: |
+          CURRENT_USER_ID=$(az account show --query user.name -o tsv)
+          echo "CURRENT USER ID (first 12 chars): ${CURRENT_USER_ID:0:12}..."
+          SP_OBJECT_ID=$(az ad sp show --id "$CURRENT_USER_ID" --query id -o tsv 2>/dev/null || echo "")
+          SP_NAME=$(az ad sp show --id "$CURRENT_USER_ID" --query appDisplayName -o tsv 2>/dev/null || echo "")
+          if [ -n "$SP_OBJECT_ID" ]; then
+            echo "SP NAME (first 12 chars): ${SP_NAME:0:12}..."
+            echo "SP OBJECT ID (first 12 chars): ${SP_OBJECT_ID:0:12}..."  
+            echo ""
+            echo "=== Roles Assigned to this identity ==="
+            az role assignment list --assignee "$SP_OBJECT_ID" --all --query "[].{Role:roleDefinitionName, Scope:scope}" -o table
+          else
+            echo "Could not determine object ID for client ID: ${AZURE_CLIENT_ID:0:8}..."
+          fi
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+
+      - name: Ensure Azure CLI extensions
+        run: |
+          az extension add --name containerapp --upgrade --yes
+          az extension add --name log-analytics --upgrade --yes || true
+
+      - name: Verify ACR Exists (Required)
+        id: acr
+        run: |
+          set -e
+          echo "Checking for existing ACR: $ACR_NAME"
+          
+          if ! az acr show --name "$ACR_NAME" --resource-group "$RESOURCE_GROUP" &>/dev/null; then
+            echo "❌ ERROR: Azure Container Registry '$ACR_NAME' not found in resource group '$RESOURCE_GROUP'"
+            exit 1
+          fi
+          
+          echo "✅ ACR '$ACR_NAME' found"
+          ACR_LOGIN_SERVER=$(az acr show --name "$ACR_NAME" --resource-group "$RESOURCE_GROUP" --query loginServer -o tsv | tr -d '[:space:]')
+          echo "ACR Login Server: $ACR_LOGIN_SERVER"
+          echo "login-server=$ACR_LOGIN_SERVER" >> $GITHUB_OUTPUT
+
+      - name: Clean Python cache before build
+        working-directory: foundry-agents
+        run: |
+          echo "🧹 Cleaning up Python cache to avoid library mismatch issues..."
+          rm -rf .venv venv __pycache__ .pytest_cache 2>/dev/null || true
+          find . -name "*.pyc" -delete 2>/dev/null || true
+          find . -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+          echo "✅ Python cache cleaned"
+
+      # =========================================================================
+      # ACR BUILD WITH TEMPORARY PUBLIC ACCESS
+      # =========================================================================
+      # ACR Build runs on Microsoft-managed agents with dynamic public IPs.
+      # Since our ACR has public access disabled (Phase 2 security compliance),
+      # we temporarily enable it for the build, then re-disable afterward.
+      # =========================================================================
+      
+      - name: Enable ACR Public Access for Build
+        id: acr-unlock
+        run: |
+          echo "🔓 Temporarily enabling ACR public access for cloud build..."
+          echo "   ACR: $ACR_NAME"
+          echo ""
+          
+          # Store current state for restoration
+          CURRENT_STATE=$(az acr show --name "$ACR_NAME" --query "publicNetworkAccess" -o tsv 2>/dev/null || echo "Disabled")
+          echo "current-state=$CURRENT_STATE" >> $GITHUB_OUTPUT
+          
+          # Enable public access with Allow default action
+          az acr update --name "$ACR_NAME" --public-network-enabled true --default-action Allow --output none
+          
+          echo "⏳ Waiting 60 seconds for ACR network change to propagate..."
+          sleep 60
+          
+          echo "✅ ACR public access enabled temporarily"
+
+      - name: Build & Push with ACR Build (Cloud Build)
+        working-directory: foundry-agents
+        run: |
+          ACR_LOGIN=${{ steps.acr.outputs.login-server }}
+          IMAGE_REF="$ACR_LOGIN/${IMAGE_NAME}:latest"
+          
+          # Set version information
+          BUILD_NUMBER="${{ github.run_number }}"
+          GIT_COMMIT="${{ github.sha }}"
+          DEPLOYMENT_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          
+          echo "🚀 Building with ACR Build (cloud-based): $IMAGE_REF"
+          echo "Build Number: $BUILD_NUMBER"
+          echo "Git Commit: ${GIT_COMMIT:0:8}"
+          echo "Deployment Time: $DEPLOYMENT_TIME"
+          
+          az acr build \
+            --registry "$ACR_NAME" \
+            --image "${IMAGE_NAME}:latest" \
+            --build-arg BUILD_NUMBER="$BUILD_NUMBER" \
+            --build-arg GIT_COMMIT="$GIT_COMMIT" \
+            --build-arg DEPLOYMENT_TIME="$DEPLOYMENT_TIME" \
+            --file Dockerfile \
+            .
+          
+          echo "✅ ACR Build completed and image pushed: $IMAGE_REF"
+
+      - name: Restore ACR Security (Disable Public Access)
+        if: always()  # CRITICAL: Run even if build fails to maintain security
+        run: |
+          echo "🔒 Restoring ACR security - disabling public access..."
+          
+          az acr update --name "$ACR_NAME" --public-network-enabled false --default-action Deny --output none 2>/dev/null || true
+          
+          echo "✅ ACR public access disabled (Phase 2 security compliance restored)"
+
+      - name: Verify Container Apps Environment exists
+        id: cae
+        run: |
+          if az containerapp env show --name "$CONTAINER_APP_ENV_NAME" --resource-group "$RESOURCE_GROUP" &>/dev/null; then
+            echo "✅ Container Apps Environment '$CONTAINER_APP_ENV_NAME' exists"
+          else
+            echo "❌ ERROR: Container Apps Environment '$CONTAINER_APP_ENV_NAME' not found"
+            exit 1
+          fi
+
+      - name: Create or Update Container App
+        id: ca
+        run: |
+          ACR_LOGIN=${{ steps.acr.outputs.login-server }}
+          IMAGE_REF="$ACR_LOGIN/${IMAGE_NAME}:latest"
+          
+          # Prepare environment variables from GitHub Environment
+          ENV_VARS="PYTHONPATH=/app"
+          ENV_VARS="$ENV_VARS LOG_LEVEL=${{ vars.LOG_LEVEL || 'INFO' }}"
+          ENV_VARS="$ENV_VARS AZURE_EXISTING_AIPROJECT_ENDPOINT=${{ vars.AZURE_EXISTING_AIPROJECT_ENDPOINT }}"
+          ENV_VARS="$ENV_VARS AZURE_AI_AGENT_DEPLOYMENT_NAME=${{ vars.AZURE_AI_AGENT_DEPLOYMENT_NAME }}"
+          ENV_VARS="$ENV_VARS AZURE_SEARCH_ENDPOINT=${{ vars.AZURE_SEARCH_ENDPOINT }}"
+          ENV_VARS="$ENV_VARS AZURE_SEARCH_INDEX=${{ vars.AZURE_SEARCH_INDEX }}"
+          ENV_VARS="$ENV_VARS AZURE_SEARCH_SEMANTIC_CONFIG=${{ vars.AZURE_SEARCH_SEMANTIC_CONFIG }}"
+          ENV_VARS="$ENV_VARS AZURE_STORAGE_ACCOUNT_NAME=${{ vars.AZURE_STORAGE_ACCOUNT_NAME }}"
+          ENV_VARS="$ENV_VARS AZURE_STORAGE_ACCOUNT_URL=${{ vars.AZURE_STORAGE_ACCOUNT_URL }}"
+          ENV_VARS="$ENV_VARS AZURE_TABLES_ACCOUNT_URL=${{ vars.AZURE_TABLES_ACCOUNT_URL }}"
+          ENV_VARS="$ENV_VARS AZURE_SUBSCRIPTION_ID=${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          ENV_VARS="$ENV_VARS RESOURCE_GROUP=$RESOURCE_GROUP"
+          ENV_VARS="$ENV_VARS LOCATION=$LOCATION"
+          ENV_VARS="$ENV_VARS AZURE_INDEXING_FUNCTION_URL=${{ vars.AZURE_INDEXING_FUNCTION_URL }}"
+          ENV_VARS="$ENV_VARS SCF_AZURE_SEARCH_INDEX=${{ vars.SCF_AZURE_SEARCH_INDEX }}"
+          ENV_VARS="$ENV_VARS MCP_ALLOWED_SERVERS=${{ vars.MCP_ALLOWED_SERVERS }}"
+          ENV_VARS="$ENV_VARS AZURE_PRICING_MCP_URL=${{ vars.AZURE_PRICING_MCP_URL }}"
+          ENV_VARS="$ENV_VARS APPLICATIONINSIGHTS_CONNECTION_STRING=${{ vars.APPLICATIONINSIGHTS_CONNECTION_STRING }}"
+          
+          if az containerapp show --name "$CONTAINER_APP_NAME" --resource-group "$RESOURCE_GROUP" &>/dev/null; then
+            echo "Updating existing container app"
+            az containerapp update \
+              --name "$CONTAINER_APP_NAME" \
+              --resource-group "$RESOURCE_GROUP" \
+              --image "$IMAGE_REF" \
+              --set-env-vars $ENV_VARS \
+              --output none
+          else
+            echo "Creating container app"
+            az containerapp create \
+              --name "$CONTAINER_APP_NAME" \
+              --resource-group "$RESOURCE_GROUP" \
+              --environment "$CONTAINER_APP_ENV_NAME" \
+              --image "$IMAGE_REF" \
+              --registry-server "$ACR_LOGIN" \
+              --registry-identity system \
+              --target-port 8000 \
+              --ingress external \
+              --min-replicas 1 \
+              --max-replicas 5 \
+              --cpu 1.0 --memory 2.0Gi \
+              --env-vars $ENV_VARS \
+              --output none
+          fi
+          FQDN=$(az containerapp show --name "$CONTAINER_APP_NAME" --resource-group "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "fqdn=https://$FQDN" >> $GITHUB_OUTPUT
+
+      - name: Get Managed Identity and Assign RBAC Roles
+        run: |
+          IDENTITY_OBJECT_ID=$(az containerapp identity show \
+            --name "$CONTAINER_APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query principalId \
+            --output tsv | tr -d '[:space:]')
+          
+          echo "Managed identity principalId: $IDENTITY_OBJECT_ID"
+          
+          # Extract search service name from AZURE_SEARCH_ENDPOINT
+          AZURE_SEARCH_SERVICE_NAME=""
+          if [ -n "${{ vars.AZURE_SEARCH_ENDPOINT }}" ]; then
+            AZURE_SEARCH_SERVICE_NAME=$(echo "${{ vars.AZURE_SEARCH_ENDPOINT }}" | sed -n 's|https://\([^.]*\)\.search\.windows\.net.*|\1|p')
+          fi
+          
+          echo "Azure Search Service Name: $AZURE_SEARCH_SERVICE_NAME"
+          echo ""
+          echo "Assigning RBAC roles (will skip if already assigned)..."
+          
+          # AcrPull on the Azure Container Registry
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "AcrPull" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.ContainerRegistry/registries/$ACR_NAME" \
+            2>/dev/null && echo "✓ AcrPull role assigned" || echo "⚠ AcrPull role already assigned or failed"
+          
+          # Search Index Data Reader on the AI Search service
+          if [ -n "$AZURE_SEARCH_SERVICE_NAME" ]; then
+            az role assignment create \
+              --assignee-object-id "$IDENTITY_OBJECT_ID" \
+              --assignee-principal-type ServicePrincipal \
+              --role "Search Index Data Reader" \
+              --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Search/searchServices/$AZURE_SEARCH_SERVICE_NAME" \
+              2>/dev/null && echo "✓ Search Index Data Reader role assigned" || echo "⚠ Search Index role already assigned or failed"
+            
+            # Search Service Contributor on the AI Search service
+            az role assignment create \
+              --assignee-object-id "$IDENTITY_OBJECT_ID" \
+              --assignee-principal-type ServicePrincipal \
+              --role "Search Service Contributor" \
+              --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Search/searchServices/$AZURE_SEARCH_SERVICE_NAME" \
+              2>/dev/null && echo "✓ Search Service Contributor role assigned" || echo "⚠ Search Service role already assigned or failed"
+          else
+            echo "⚠ Could not extract search service name from AZURE_SEARCH_ENDPOINT"
+          fi
+          
+          # Storage Blob Data Contributor on the Storage Account
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Storage Blob Data Contributor" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/${{ vars.AZURE_STORAGE_ACCOUNT_NAME }}" \
+            2>/dev/null && echo "✓ Storage Blob Data Contributor role assigned" || echo "⚠ Storage Blob role already assigned or failed"
+          
+          # Storage Table Data Contributor on the Storage Account
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Storage Table Data Contributor" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/${{ vars.AZURE_STORAGE_ACCOUNT_NAME }}" \
+            2>/dev/null && echo "✓ Storage Table Data Contributor role assigned" || echo "⚠ Storage Table role already assigned or failed"
+          
+          # Role Based Access Control Administrator on the Storage Account
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Role Based Access Control Administrator" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/${{ vars.AZURE_STORAGE_ACCOUNT_NAME }}" \
+            2>/dev/null && echo "✓ Role Based Access Control Administrator role assigned" || echo "⚠ RBAC Admin role already assigned or failed"
+          
+          # Cognitive Services OpenAI User on the AI Foundry service
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Cognitive Services OpenAI User" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.CognitiveServices/accounts/${{ vars.AZURE_AI_PROJECT_NAME }}" \
+            2>/dev/null && echo "✓ Cognitive Services OpenAI User role assigned" || echo "⚠ Cognitive Services OpenAI User role already assigned or failed"
+          
+          # Cognitive Services User on the AI Foundry service
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Cognitive Services User" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.CognitiveServices/accounts/${{ vars.AZURE_AI_PROJECT_NAME }}" \
+            2>/dev/null && echo "✓ Cognitive Services User role assigned" || echo "⚠ Cognitive Services User role already assigned or failed"
+          
+          # Azure AI User on the Azure AI Foundry service
+          az role assignment create \
+            --assignee-object-id "$IDENTITY_OBJECT_ID" \
+            --assignee-principal-type ServicePrincipal \
+            --role "Azure AI User" \
+            --scope "/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.CognitiveServices/accounts/${{ vars.AZURE_AI_PROJECT_NAME }}" \
+            2>/dev/null && echo "✓ Azure AI User role assigned" || echo "⚠ Azure AI User role already assigned or failed"
+
+      - name: Health Check (best-effort)
+        continue-on-error: true
+        run: |
+          echo "Checking health endpoint..."
+          FQDN=${{ steps.ca.outputs.fqdn }}
+          curl -fk "$FQDN/health" --max-time 30 || echo "Health check timed out or failed (may need more startup time)"
+
+      - name: Output summary
+        run: |
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Insights API Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Setting | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Container App | ${CONTAINER_APP_NAME} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | ${CONTAINER_APP_ENV_NAME} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Resource Group | ${RESOURCE_GROUP} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image | ${IMAGE_NAME}:latest |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Method | ACR Build (cloud) |" >> $GITHUB_STEP_SUMMARY
+          echo "| FQDN | ${{ steps.ca.outputs.fqdn }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| ACR | ${ACR_NAME} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Runner Type | ACA Serverless |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "✅ Deployment completed successfully!" >> $GITHUB_STEP_SUMMARY
+
+      - name: Cleanup workspace after deployment
+        if: always()
+        run: |
+          echo "🧹 Cleaning up workspace after deployment..."
+          
+          # Remove workspace files (no sudo needed)
+          cd /
+          rm -rf ${{ github.workspace }}/* 2>/dev/null || true
+          rm -rf ${{ github.workspace }}/.* 2>/dev/null || true
+          
+          # Clean Python cache (no sudo needed)
+          find /home -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+          find /home -name "*.pyc" -delete 2>/dev/null || true
+          find /home -name ".pytest_cache" -type d -exec rm -rf {} + 2>/dev/null || true
+          
+          echo "✅ Cleanup complete"

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "projectName": {
+      "value": "hello-world-agent"
+    },
+    "environment": {
+      "value": "prod"
+    },
+    "location": {
+      "value": "eastus2"
+    },
+    "securityGroupObjectId": {
+      "value": "YOUR_SECURITY_GROUP_OBJECT_ID"
+    },
+    "existingCosmosDbAccountName": {
+      "value": "YOUR_COSMOS_DB_ACCOUNT_NAME"
+    },
+    "existingCosmosDbResourceGroup": {
+      "value": "YOUR_COSMOS_DB_RESOURCE_GROUP"
+    },
+    "tags": {
+      "value": {
+        "Environment": "prod",
+        "Project": "hello-world-agent",
+        "ManagedBy": "Bicep",
+        "CreatedDate": "2025-01-01",
+        "Owner": "Operations Team",
+        "CostCenter": "Engineering",
+        "Compliance": "Required"
+      }
+    }
+  }
+}

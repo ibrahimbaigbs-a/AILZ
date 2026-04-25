@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "9388537198305594225"
+    }
+  },
+  "parameters": {
+    "vmssName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the VMSS to attach the AADLoginForWindows extension to."
+      }
+    },
+    "mdmId": {
+      "type": "string",
+      "defaultValue": "0000000a-0000-0000-c000-000000000000",
+      "metadata": {
+        "description": "MDM enrollment identifier for AADLoginForWindows extension. Use \"0000000a-0000-0000-c000-000000000000\" for Azure AD join without MDM enrollment, or provide your Intune MDM app ID for automatic MDM enrollment."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Compute/virtualMachineScaleSets/extensions",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}/AADLoginForWindows', parameters('vmssName'))]",
+      "properties": {
+        "publisher": "Microsoft.Azure.ActiveDirectory",
+        "type": "AADLoginForWindows",
+        "typeHandlerVersion": "1.0",
+        "autoUpgradeMinorVersion": true,
+        "enableAutomaticUpgrade": false,
+        "settings": {
+          "mdmId": "[parameters('mdmId')]"
+        }
+      }
+    }
+  ]
+}

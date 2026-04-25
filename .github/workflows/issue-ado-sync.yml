@@ -1,0 +1,48 @@
+name: Sync issue to Azure DevOps work item
+
+on:
+  issues:
+    types:
+      [opened, edited, deleted, closed, reopened, labeled, unlabeled, assigned]
+  issue_comment:
+    types: [created, edited, deleted]
+    
+concurrency:
+  group: issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+# Extra permissions needed to login with Entra ID service principal via federated identity
+permissions:
+  id-token: write
+  issues: write
+
+jobs:
+  alert:
+    if: ${{ !github.event.issue.pull_request && !contains(github.event.issue.labels.*.name, 'jit') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.ENTRA_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.ENTRA_APP_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Get Azure DevOps token
+        id: get_ado_token
+        run: |
+          echo "ado_token=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query 'accessToken' --output tsv)" >> $GITHUB_ENV
+      - name: GitHub Issues to Azure DevOps
+        uses: mcaps-microsoft/github-actions-issues-to-work-item@main
+        env:
+          ado_token: "${{ env.ado_token }}"
+          github_token: "${{ secrets.GITHUB_TOKEN }}"
+          ado_organization: ${{ vars.ADO_ORG }}
+          ado_project: ${{ vars.ADO_PROJECT }}
+          ado_area_path: ${{ vars.ADO_AREA_PATH }}
+          ado_iteration_path: ${{ vars.ADO_ITERATION_PATH }}
+          ado_wit: "Product Backlog Item"
+          ado_new_state: "New"
+          ado_active_state: "Committed"
+          ado_close_state: "Done"
+          ado_bypassrules: true
+          log_level: 100

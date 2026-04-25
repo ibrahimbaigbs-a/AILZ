@@ -1,0 +1,67 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "languageVersion": "2.0",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "3622712124093816810"
+    }
+  },
+  "parameters": {
+    "storageAccountResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Azure Storage Account resource ID."
+      }
+    },
+    "securityGroupObjectIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "defaultValue": [],
+      "metadata": {
+        "description": "Optional. Security Group Object IDs to grant Storage Blob Data Reader role."
+      }
+    }
+  },
+  "resources": {
+    "storageAccount": {
+      "existing": true,
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[last(split(parameters('storageAccountResourceId'), '/'))]"
+    },
+    "securityGroupsToStorageAccount": {
+      "copy": {
+        "name": "securityGroupsToStorageAccount",
+        "count": "[length(parameters('securityGroupObjectIds'))]"
+      },
+      "condition": "[not(empty(parameters('securityGroupObjectIds')[copyIndex()]))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.Storage/storageAccounts/{0}', last(split(parameters('storageAccountResourceId'), '/')))]",
+      "name": "[guid(parameters('securityGroupObjectIds')[copyIndex()], 'Storage Blob Data Reader', resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))), string(copyIndex()))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+        "principalId": "[parameters('securityGroupObjectIds')[copyIndex()]]",
+        "principalType": "Group",
+        "description": "Grants Security Group read access to blob containers and data."
+      }
+    }
+  },
+  "outputs": {
+    "securityGroupRoleAssignmentIds": {
+      "type": "array",
+      "metadata": {
+        "description": "Security Groups Storage Blob Data Reader role assignment IDs."
+      },
+      "copy": {
+        "count": "[length(parameters('securityGroupObjectIds'))]",
+        "input": "[if(not(empty(parameters('securityGroupObjectIds')[copyIndex()])), extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('securityGroupObjectIds')[copyIndex()], 'Storage Blob Data Reader', resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageAccountResourceId'), '/'))), string(copyIndex()))), '')]"
+      }
+    }
+  }
+}

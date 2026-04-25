@@ -1,0 +1,613 @@
+name: Deploy Power Platform Network Infrastructure (Terraform)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment'
+        required: true
+        default: Integration
+      var-file:
+        description: '📝 Terraform Variables File - Path to tfvars file for Power Platform configuration (leave blank to use terraform.tfvars)'
+        required: false
+        default: ai-landing-zone/power-platform/terraform.tfvars
+      resource-group-name:
+        description: '📁 Resource Group Override - Override resource group name (leave empty to use tfvars default)'
+        required: false
+        default: ''
+      primary-vnet-location:
+        description: '🌍 Primary VNet Region Override - Override primary virtual network location (leave empty to use tfvars default)'
+        required: false
+        default: ''
+      secondary-vnet-location:
+        description: '🌐 Secondary VNet Region Override - Override secondary virtual network location (leave empty to use tfvars default)'
+        required: false
+        default: ''
+      power-platform-location:
+        description: '⚡ Power Platform Policy Location - Enterprise policy geography (unitedstates, europe, asia, etc.)'
+        type: choice
+        required: false
+        default: '(use default)'
+        options:
+          - '(use default)'
+          - unitedstates
+          - europe
+          - asia
+          - australia
+          - japan
+          - india
+          - canada
+          - unitedkingdom
+          - france
+          - germany
+          - switzerland
+          - norway
+          - brazil
+          - southafrica
+          - uae
+          - korea
+          - singapore
+          - sweden
+          - italy
+          - poland
+      action:
+        description: '🚀 Terraform Action - Choose Terraform operation: plan (preview changes), apply (deploy infrastructure), destroy (remove resources)'
+        type: choice
+        required: true
+        default: plan
+        options:
+          - plan
+          - apply
+          - destroy
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform ${{ inputs.action }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_WORKING_DIR: ai-landing-zone/power-platform
+      TF_VAR_FILE: ${{ inputs['var-file'] || 'ai-landing-zone/power-platform/terraform.tfvars' }}
+      TF_ACTION: ${{ inputs.action || 'plan' }}
+      RESOURCE_GROUP_NAME: ${{ inputs['resource-group-name'] }}
+      PRIMARY_VNET_LOCATION: ${{ inputs['primary-vnet-location'] }}
+      SECONDARY_VNET_LOCATION: ${{ inputs['secondary-vnet-location'] }}
+      POWER_PLATFORM_LOCATION: ${{ inputs['power-platform-location'] }}
+      ARM_USE_OIDC: true
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_HTTP_RETRY_MAX: 5
+      TF_HTTP_RETRY_WAIT_MIN: 1
+      TF_HTTP_RETRY_WAIT_MAX: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Terraform CLI
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.5
+          terraform_wrapper: false
+
+      - name: Configure Terraform plugin cache
+        run: |
+          echo "🔧 Configuring Terraform plugin cache..."
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          cat > "$HOME/.terraformrc" << 'EOF'
+          plugin_cache_dir   = "$HOME/.terraform.d/plugin-cache"
+          disable_checkpoint = true
+          EOF
+          echo "✅ Plugin cache configured at $HOME/.terraform.d/plugin-cache"
+
+      - name: Restore Terraform plugin cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.terraform.d/plugin-cache
+          key: ${{ runner.os }}-terraform-plugin-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: |
+            ${{ runner.os }}-terraform-plugin-
+
+      - name: Install python-hcl2 dependency
+        run: |
+          echo "🐍 Installing python-hcl2 for tfvars parsing..."
+          python -m pip install --quiet python-hcl2 >/dev/null
+          echo "✅ python-hcl2 installed"
+
+      - name: Validate inputs and environment
+        run: |
+          set -euo pipefail
+          echo "🔍 Validating deployment inputs..."
+
+          # Validate working directory exists
+          if [ ! -d "${TF_WORKING_DIR}" ]; then
+            echo "❌ Terraform working directory '${TF_WORKING_DIR}' does not exist" >&2
+            exit 1
+          fi
+          echo "✅ Working directory found: ${TF_WORKING_DIR}"
+
+          # Validate var file exists if specified
+          if [ -n "${TF_VAR_FILE}" ] && [ "${TF_VAR_FILE}" != "" ]; then
+            if [ ! -f "${TF_VAR_FILE}" ]; then
+              echo "❌ Terraform var file '${TF_VAR_FILE}' was not found" >&2
+              exit 1
+            fi
+            echo "✅ Variable file found: ${TF_VAR_FILE}"
+          else
+            echo "ℹ️ No variable file specified, using defaults or CLI overrides"
+          fi
+
+          # Check if modules directory/junction exists
+          if [ ! -d "${TF_WORKING_DIR}/modules" ]; then
+            echo "⚠️ WARNING: modules directory not found at ${TF_WORKING_DIR}/modules" >&2
+            echo "💡 This deployment requires a junction/symlink to ../terraform/modules" >&2
+            echo "💡 Run: cd ${TF_WORKING_DIR} && ln -s ../terraform/modules modules" >&2
+            exit 1
+          fi
+          echo "✅ Modules directory found"
+
+          # Validate environment overrides
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            echo "✅ Resource group override provided: ${RESOURCE_GROUP_NAME}"
+          else
+            echo "ℹ️ Using resource group from tfvars file"
+          fi
+
+          if [ -n "${PRIMARY_VNET_LOCATION}" ]; then
+            echo "✅ Primary VNet location override provided: ${PRIMARY_VNET_LOCATION}"
+          else
+            echo "ℹ️ Using primary VNet location from tfvars file"
+          fi
+
+          if [ -n "${SECONDARY_VNET_LOCATION}" ]; then
+            echo "✅ Secondary VNet location override provided: ${SECONDARY_VNET_LOCATION}"
+          else
+            echo "ℹ️ Using secondary VNet location from tfvars file"
+          fi
+
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            echo "✅ Power Platform location override provided: ${POWER_PLATFORM_LOCATION}"
+          else
+            echo "ℹ️ Using Power Platform location from tfvars file (default: unitedstates)"
+          fi
+
+          echo "🎯 Terraform action: ${TF_ACTION}"
+
+      - name: Resolve VNet locations from tfvars
+        run: |
+          set -euo pipefail
+
+          PRIMARY_RESOLVED="${PRIMARY_VNET_LOCATION}"
+          SECONDARY_RESOLVED="${SECONDARY_VNET_LOCATION}"
+          PRIMARY_SOURCE="workflow input"
+          SECONDARY_SOURCE="workflow input"
+          VAR_FILE_PATH="${TF_VAR_FILE}"
+
+          if [ -z "${VAR_FILE_PATH}" ]; then
+            VAR_FILE_PATH="ai-landing-zone/power-platform/terraform.tfvars"
+          fi
+
+          NEEDS_FILE=false
+          if [ -z "${PRIMARY_RESOLVED}" ]; then
+            NEEDS_FILE=true
+          fi
+          if [ -z "${SECONDARY_RESOLVED}" ]; then
+            NEEDS_FILE=true
+          fi
+
+          if [ "${NEEDS_FILE}" = true ]; then
+            if [ ! -f "${VAR_FILE_PATH}" ]; then
+              echo "❌ Unable to resolve VNet locations. Provide workflow inputs or ensure ${VAR_FILE_PATH} exists." >&2
+              exit 1
+            fi
+
+            echo "📖 Reading VNet locations from ${VAR_FILE_PATH}"
+            TFVARS_PATH="${VAR_FILE_PATH}" python - <<'PY' > resolved-vnet.json
+            import json, os, sys
+            import hcl2
+            from pathlib import Path
+
+            path = Path(os.environ['TFVARS_PATH'])
+            with path.open('r', encoding='utf-8') as fp:
+              data = hcl2.load(fp)
+
+            def extract(key: str):
+              value = data.get(key)
+              if isinstance(value, list):
+                for item in value:
+                  if isinstance(item, (str, int, float)):
+                    return str(item)
+                return None
+              if isinstance(value, (str, int, float)):
+                return str(value)
+              return None
+
+            json.dump({
+              'primary': extract('primary_vnet_location'),
+              'secondary': extract('secondary_vnet_location')
+            }, sys.stdout)
+            PY
+
+            PRIMARY_FROM_FILE=$(jq -r '.primary // empty' resolved-vnet.json)
+            SECONDARY_FROM_FILE=$(jq -r '.secondary // empty' resolved-vnet.json)
+
+            if [ -z "${PRIMARY_RESOLVED}" ] && [ -n "${PRIMARY_FROM_FILE}" ]; then
+              PRIMARY_RESOLVED="${PRIMARY_FROM_FILE}"
+              PRIMARY_SOURCE="tfvars file"
+            fi
+
+            if [ -z "${SECONDARY_RESOLVED}" ] && [ -n "${SECONDARY_FROM_FILE}" ]; then
+              SECONDARY_RESOLVED="${SECONDARY_FROM_FILE}"
+              SECONDARY_SOURCE="tfvars file"
+            fi
+          fi
+
+          if [ -z "${PRIMARY_RESOLVED}" ]; then
+            echo "❌ Unable to determine primary VNet location. Provide the workflow input or set primary_vnet_location in ${VAR_FILE_PATH}." >&2
+            exit 1
+          fi
+
+          if [ -z "${SECONDARY_RESOLVED}" ]; then
+            echo "❌ Unable to determine secondary VNet location. Provide the workflow input or set secondary_vnet_location in ${VAR_FILE_PATH}." >&2
+            exit 1
+          fi
+
+          echo "EFFECTIVE_PRIMARY_VNET_LOCATION=${PRIMARY_RESOLVED}" >> "$GITHUB_ENV"
+          echo "EFFECTIVE_SECONDARY_VNET_LOCATION=${SECONDARY_RESOLVED}" >> "$GITHUB_ENV"
+          echo "PRIMARY_VNET_LOCATION_SOURCE=${PRIMARY_SOURCE}" >> "$GITHUB_ENV"
+          echo "SECONDARY_VNET_LOCATION_SOURCE=${SECONDARY_SOURCE}" >> "$GITHUB_ENV"
+
+          echo "✅ Primary VNet location resolved (${PRIMARY_SOURCE}): ${PRIMARY_RESOLVED}"
+          echo "✅ Secondary VNet location resolved (${SECONDARY_SOURCE}): ${SECONDARY_RESOLVED}"
+
+      - name: Verify resource and SKU availability in target regions
+        run: |
+          set -euo pipefail
+          echo "🔍 Verifying Azure resource and SKU availability in deployment regions..."
+          
+          PRIMARY_LOC="${EFFECTIVE_PRIMARY_VNET_LOCATION}"
+          SECONDARY_LOC="${EFFECTIVE_SECONDARY_VNET_LOCATION}"
+
+          if [ -z "${PRIMARY_LOC}" ] || [ -z "${SECONDARY_LOC}" ]; then
+            echo "❌ Effective VNet locations were not resolved. Check the Resolve VNet locations step." >&2
+            exit 1
+          fi
+
+          echo "📍 Primary region: ${PRIMARY_LOC}"
+          echo "📍 Secondary region: ${SECONDARY_LOC}"
+          
+          VERIFICATION_FAILED=false
+          MISSING_RESOURCES=""
+          
+          # Function to check resource availability in a region
+          check_region() {
+            local REGION=$1
+            local REGION_NAME=$2
+            
+            echo ""
+            echo "═══════════════════════════════════════════════════════════════"
+            echo "Checking ${REGION_NAME}: ${REGION}"
+            echo "═══════════════════════════════════════════════════════════════"
+            
+            # Check Virtual Network (Microsoft.Network)
+            echo "🌐 Checking Virtual Network availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='virtualNetworks'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Virtual Networks supported in ${REGION}"
+            else
+              echo "❌ Virtual Networks NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Virtual Networks in ${REGION}"
+            fi
+            
+            # Check NAT Gateway
+            echo "🔀 Checking NAT Gateway availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='natGateways'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ NAT Gateway supported in ${REGION}"
+            else
+              echo "❌ NAT Gateway NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - NAT Gateway in ${REGION}"
+            fi
+
+            # Check Public IP Addresses (required for NAT Gateway)
+            echo "📡 Checking Public IP availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='publicIPAddresses'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Public IP Addresses supported in ${REGION}"
+            else
+              echo "❌ Public IP Addresses NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Public IP Addresses in ${REGION}"
+            fi
+            
+            # Check Network Security Groups
+            echo "🛡️  Checking Network Security Groups availability..."
+            if az provider show --namespace Microsoft.Network --query "resourceTypes[?resourceType=='networkSecurityGroups'].locations" -o tsv 2>/dev/null | grep -qi "${REGION}"; then
+              echo "✅ Network Security Groups supported in ${REGION}"
+            else
+              echo "❌ Network Security Groups NOT supported in ${REGION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Network Security Groups in ${REGION}"
+            fi
+          }
+          
+          # Check both regions
+          check_region "${PRIMARY_LOC}" "Primary VNet Region"
+          check_region "${SECONDARY_LOC}" "Secondary VNet Region"
+          
+          # Final verification result
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          if [ "${VERIFICATION_FAILED}" = true ]; then
+            echo "❌ RESOURCE AVAILABILITY VERIFICATION FAILED"
+            echo ""
+            echo "The following resources are NOT available in the target regions:"
+            echo -e "${MISSING_RESOURCES}"
+            echo ""
+            echo "🔧 Recommended Actions:"
+            echo "  1. Choose different deployment regions with full service availability"
+            echo "  2. Verify region pair supports all required networking services"
+            echo "  3. Update your tfvars file or workflow inputs with supported regions"
+            echo "  4. Check Azure region availability: https://azure.microsoft.com/en-us/explore/global-infrastructure/products-by-region/"
+            echo "═══════════════════════════════════════════════════════════════"
+            exit 1
+          else
+            echo "✅ RESOURCE AVAILABILITY VERIFICATION PASSED"
+            echo "All required Azure networking services are available in both regions"
+            echo "═══════════════════════════════════════════════════════════════"
+          fi
+
+      - name: Setup module junction
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🔗 Setting up modules symlink..."
+          # Remove existing symlink/junction if it exists
+          if [ -L "modules" ] || [ -d "modules" ]; then
+            rm -rf modules
+          fi
+          # Create symlink to parent terraform modules
+          ln -s ../terraform/modules modules
+          echo "✅ Modules symlink created successfully"
+          ls -la modules/ | head -10
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🔧 Initializing Terraform..."
+          if terraform init -no-color -input=false; then
+            echo "✅ Terraform initialization successful"
+          else
+            echo "❌ Terraform initialization failed" >&2
+            exit 1
+          fi
+
+      - name: Terraform format check
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🎨 Checking Terraform formatting..."
+          if terraform fmt -check -recursive -no-color; then
+            echo "✅ All Terraform files are properly formatted"
+          else
+            echo "⚠️ Some files need formatting (non-blocking)" >&2
+            terraform fmt -recursive -no-color -diff || true
+          fi
+
+      - name: Terraform validate
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🔍 Validating Terraform configuration..."
+          if terraform validate -no-color; then
+            echo "✅ Terraform configuration is valid"
+          else
+            echo "❌ Terraform validation failed" >&2
+            exit 1
+          fi
+
+      - name: Build Terraform command arguments
+        id: build-args
+        run: |
+          set -euo pipefail
+          
+          # Build var-file argument
+          VAR_FILE_ARG=""
+          if [ -n "${TF_VAR_FILE}" ] && [ -f "${TF_VAR_FILE}" ]; then
+            VAR_FILE_ARG="-var-file=${TF_VAR_FILE}"
+            echo "📋 Using variable file: ${TF_VAR_FILE}"
+          fi
+          echo "var-file-arg=${VAR_FILE_ARG}" >> "$GITHUB_OUTPUT"
+
+          # Build CLI variable overrides
+          CLI_VARS=""
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            CLI_VARS="${CLI_VARS} -var=resource_group_name=${RESOURCE_GROUP_NAME}"
+            echo "🔁 Applying resource group override: ${RESOURCE_GROUP_NAME}"
+          fi
+          if [ -n "${PRIMARY_VNET_LOCATION}" ]; then
+            CLI_VARS="${CLI_VARS} -var=primary_vnet_location=${PRIMARY_VNET_LOCATION}"
+            echo "🔁 Applying primary VNet location override: ${PRIMARY_VNET_LOCATION}"
+          fi
+          if [ -n "${SECONDARY_VNET_LOCATION}" ]; then
+            CLI_VARS="${CLI_VARS} -var=secondary_vnet_location=${SECONDARY_VNET_LOCATION}"
+            echo "🔁 Applying secondary VNet location override: ${SECONDARY_VNET_LOCATION}"
+          fi
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            CLI_VARS="${CLI_VARS} -var=power_platform_location=${POWER_PLATFORM_LOCATION}"
+            echo "🔁 Applying Power Platform location override: ${POWER_PLATFORM_LOCATION}"
+          fi
+          echo "cli-vars=${CLI_VARS}" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform plan
+        if: inputs.action == 'plan' || inputs.action == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          
+          VAR_FILE_ARG="${{ steps.build-args.outputs.var-file-arg }}"
+          CLI_VARS="${{ steps.build-args.outputs.cli-vars }}"
+          
+          echo "📊 Generating Terraform plan..."
+          PLAN_ARGS="-no-color -input=false -out=tfplan"
+          
+          if [ -n "${VAR_FILE_ARG}" ]; then
+            PLAN_ARGS="${PLAN_ARGS} ${VAR_FILE_ARG}"
+          fi
+          
+          if [ -n "${CLI_VARS}" ]; then
+            PLAN_ARGS="${PLAN_ARGS} ${CLI_VARS}"
+          fi
+          
+          if terraform plan ${PLAN_ARGS} 2>&1 | tee terraform-plan.txt; then
+            echo "✅ Terraform plan completed successfully"
+            echo "plan-file=tfplan" >> "$GITHUB_OUTPUT"
+          else
+            echo "❌ Terraform plan failed" >&2
+            exit 1
+          fi
+
+      - name: Show plan summary
+        if: inputs.action == 'plan' || inputs.action == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "📋 Plan summary:"
+          terraform show -no-color tfplan | tee plan-summary.txt
+
+      - name: Terraform apply
+        if: inputs.action == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "🚀 Applying Terraform plan..."
+          if terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tee terraform-apply.txt; then
+            echo "✅ Terraform apply completed successfully"
+          else
+            echo "❌ Terraform apply failed" >&2
+            exit 1
+          fi
+
+      - name: Terraform destroy
+        if: inputs.action == 'destroy'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          
+          VAR_FILE_ARG="${{ steps.build-args.outputs.var-file-arg }}"
+          CLI_VARS="${{ steps.build-args.outputs.cli-vars }}"
+          
+          echo "🗑️ Destroying Terraform-managed infrastructure..."
+          echo "⚠️ This will permanently delete all resources!"
+          
+          DESTROY_ARGS="-no-color -input=false -auto-approve"
+          
+          if [ -n "${VAR_FILE_ARG}" ]; then
+            DESTROY_ARGS="${DESTROY_ARGS} ${VAR_FILE_ARG}"
+          fi
+          
+          if [ -n "${CLI_VARS}" ]; then
+            DESTROY_ARGS="${DESTROY_ARGS} ${CLI_VARS}"
+          fi
+          
+          if terraform destroy ${DESTROY_ARGS} 2>&1 | tee terraform-destroy.txt; then
+            echo "✅ Terraform destroy completed successfully"
+          else
+            echo "❌ Terraform destroy failed" >&2
+            exit 1
+          fi
+
+      - name: Capture outputs
+        if: inputs.action == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "📤 Capturing Terraform outputs..."
+          if terraform output -json > terraform-outputs.json 2>/dev/null; then
+            echo "✅ Outputs captured successfully"
+            cat terraform-outputs.json | jq '.' || true
+          else
+            echo "ℹ️ No outputs available or output capture failed"
+          fi
+
+      - name: Summarize results
+        if: always()
+        run: |
+          echo "### Power Platform Network Infrastructure ${TF_ACTION^} Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📁 Working directory: \`${TF_WORKING_DIR}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${TF_VAR_FILE}" ]; then
+            echo "- ⚙️ Variable file: \`${TF_VAR_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ⚙️ Variable file: _(none specified)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${RESOURCE_GROUP_NAME}" ]; then
+            echo "- 📦 Resource group override: \`${RESOURCE_GROUP_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 📦 Resource group override: _(using tfvars)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${EFFECTIVE_PRIMARY_VNET_LOCATION}" ]; then
+            echo "- 📍 Primary VNet location: \`${EFFECTIVE_PRIMARY_VNET_LOCATION}\` (${PRIMARY_VNET_LOCATION_SOURCE:-workflow input})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 📍 Primary VNet location: _(not resolved)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${EFFECTIVE_SECONDARY_VNET_LOCATION}" ]; then
+            echo "- 📍 Secondary VNet location: \`${EFFECTIVE_SECONDARY_VNET_LOCATION}\` (${SECONDARY_VNET_LOCATION_SOURCE:-workflow input})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 📍 Secondary VNet location: _(not resolved)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- 🌍 Environment: \`${{ inputs.environment }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 🎯 Action: \`${TF_ACTION}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          if [ "${TF_ACTION}" = "plan" ]; then
+            if [ -f "${TF_WORKING_DIR}/terraform-plan.txt" ]; then
+              echo "✅ **Status**: Plan completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "📋 Download the **terraform-plan-output** artifact for the detailed plan." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "❌ **Status**: Plan failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${TF_ACTION}" = "apply" ]; then
+            if [ -f "${TF_WORKING_DIR}/terraform-apply.txt" ]; then
+              echo "✅ **Status**: Apply completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              if [ -f "${TF_WORKING_DIR}/terraform-outputs.json" ]; then
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "#### 📤 Terraform Outputs" >> "$GITHUB_STEP_SUMMARY"
+                jq -r '
+                  to_entries |
+                  map("- **" + .key + "**: `" + (if (.value.value | type) == "string" then (.value.value) else (.value.value | tostring) end) + "`") |
+                  .[]
+                ' "${TF_WORKING_DIR}/terraform-outputs.json" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "_(outputs not available)_" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "❌ **Status**: Apply failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${TF_ACTION}" = "destroy" ]; then
+            if [ -f "${TF_WORKING_DIR}/terraform-destroy.txt" ]; then
+              echo "✅ **Status**: Destroy completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "🗑️ All Power Platform network infrastructure has been removed." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "❌ **Status**: Destroy failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "#### 🔗 Additional Resources" >> "$GITHUB_STEP_SUMMARY"
+          echo "- [View resources in Azure Portal](https://portal.azure.com/#view/HubsExtension/BrowseResourcesWithTag/tagName/ManagedBy/tagValue/Terraform)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Download artifacts below for detailed logs and outputs" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ format('terraform-{0}-output', inputs.action) }}
+          path: |
+            ${{ env.TF_WORKING_DIR }}/terraform-plan.txt
+            ${{ env.TF_WORKING_DIR }}/plan-summary.txt
+            ${{ env.TF_WORKING_DIR }}/tfplan
+            ${{ env.TF_WORKING_DIR }}/terraform-apply.txt
+            ${{ env.TF_WORKING_DIR }}/terraform-destroy.txt
+            ${{ env.TF_WORKING_DIR }}/terraform-outputs.json
+          if-no-files-found: ignore

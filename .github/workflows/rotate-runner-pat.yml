@@ -1,0 +1,452 @@
+# =============================================================================
+# 🔑 Rotate ACA GitHub Runner PAT
+# AI Landing Zone - Secret Propagation Workflow
+#
+# PURPOSE:
+#   After rotating the RUNNER_GITHUB_PAT repository secret, this workflow
+#   propagates the new PAT to all deployed ACA GitHub Runner jobs in a
+#   target resource group. It dynamically discovers all runner jobs —
+#   no hardcoded job names or repo lists required.
+#
+# WHEN TO USE:
+#   1. Generate a new Classic PAT at https://github.com/settings/tokens
+#   2. Configure SSO authorization for your organization
+#   3. Update the RUNNER_GITHUB_PAT repository secret with the new PAT value
+#   4. Run this workflow to push the new PAT to all deployed ACA runner jobs
+#
+# HOW IT WORKS:
+#   1. Authenticates to Azure via OIDC (federated credential)
+#   2. Lists all Container Apps Jobs in the target resource group
+#   3. Filters to jobs that have a 'keda-auth-token' secret (runner jobs only)
+#   4. Validates the new PAT against the GitHub API
+#   5. Updates the 'keda-auth-token' secret on each discovered runner job
+#   6. Verifies KEDA can poll successfully after the update
+#
+# DYNAMIC DISCOVERY:
+#   The workflow automatically discovers all ACA runner jobs in the resource
+#   group. When you deploy new runners for additional repos, they are
+#   automatically included in future rotations — no workflow changes needed.
+#
+# SECURITY:
+#   - PAT is never logged or exposed in workflow output
+#   - Uses OIDC federated credentials for Azure authentication (no stored secrets)
+#   - Validates PAT before propagation to prevent pushing invalid credentials
+#
+# PREREQUISITES:
+#   - RUNNER_GITHUB_PAT secret must be updated with the new PAT value BEFORE running
+#   - Azure OIDC federated credentials configured for the target environment
+#   - The PAT must have 'repo' scope and SSO authorization for your organization
+#
+# COST: No additional Azure cost — this workflow only updates existing secrets
+# =============================================================================
+
+name: 🔑 Rotate ACA Runner PAT
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials'
+        required: true
+        default: Integration
+        type: choice
+        options:
+          - Development
+          - Integration
+          - Test
+          - Demo
+          - Staging
+          - Production
+
+      resource-group:
+        description: '📦 Resource Group - Contains the ACA runner jobs to update'
+        type: string
+        required: true
+
+      dry-run:
+        description: '🧪 Dry Run - Discover and validate only, do not update secrets'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  rotate-pat:
+    name: 🔑 Rotate Runner PAT
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Validate Inputs
+        id: validate
+        run: |
+          set -euo pipefail
+
+          RESOURCE_GROUP="${{ inputs.resource-group }}"
+          DRY_RUN="${{ inputs.dry-run }}"
+
+          echo "🔑 ============================================"
+          echo "🔑 ACA GitHub Runner PAT Rotation"
+          echo "🔑 ============================================"
+          echo ""
+          echo "📋 Configuration:"
+          echo "   Environment:    ${{ inputs.environment }}"
+          echo "   Resource Group: ${RESOURCE_GROUP}"
+          echo "   Dry Run:        ${DRY_RUN}"
+          echo ""
+
+          if [ -z "${RESOURCE_GROUP}" ]; then
+            echo "❌ ERROR: Resource group is required"
+            exit 1
+          fi
+
+          echo "resource_group=${RESOURCE_GROUP}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Validate New PAT
+        id: pat-check
+        env:
+          NEW_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+
+          echo "🔑 ============================================"
+          echo "🔑 Step 1/4: Validating New PAT"
+          echo "🔑 ============================================"
+          echo ""
+
+          if [ -z "${NEW_PAT:-}" ]; then
+            echo "❌ ERROR: RUNNER_GITHUB_PAT secret is empty or not set"
+            echo ""
+            echo "📋 Please update the RUNNER_GITHUB_PAT repository secret"
+            echo "   with the new PAT value BEFORE running this workflow."
+            exit 1
+          fi
+
+          # Validate PAT against GitHub API (check rate limit endpoint — works for any valid token)
+          PAT_RESPONSE=$(curl -s -w "\n%{http_code}" \
+            -H "Authorization: Bearer ${NEW_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/rate_limit" 2>&1) || true
+
+          PAT_CODE=$(echo "$PAT_RESPONSE" | tail -n1)
+
+          if [ "$PAT_CODE" != "200" ]; then
+            echo "❌ ERROR: PAT validation failed (HTTP ${PAT_CODE})"
+            echo ""
+            echo "   The RUNNER_GITHUB_PAT secret does not contain a valid GitHub token."
+            echo "   Please verify:"
+            echo "   1. The PAT has not expired"
+            echo "   2. The PAT has 'repo' scope"
+            echo "   3. SSO has been authorized for your organization"
+            echo ""
+            echo "   Generate a new PAT at: https://github.com/settings/tokens"
+            exit 1
+          fi
+
+          # Extract token expiration info if available
+          PAT_BODY=$(echo "$PAT_RESPONSE" | head -n -1)
+          RATE_REMAINING=$(echo "$PAT_BODY" | jq -r '.rate.remaining // "unknown"')
+
+          echo "✅ PAT is valid"
+          echo "   Rate limit remaining: ${RATE_REMAINING}"
+          echo ""
+
+          # Mask the PAT in logs (extra safety — GitHub already masks secrets)
+          echo "::add-mask::${NEW_PAT}"
+
+      - name: Discover Runner Jobs
+        id: discover
+        run: |
+          set -euo pipefail
+
+          RESOURCE_GROUP="${{ steps.validate.outputs.resource_group }}"
+
+          echo "🔍 ============================================"
+          echo "🔍 Step 2/4: Discovering ACA Runner Jobs"
+          echo "🔍 ============================================"
+          echo ""
+          echo "   Resource Group: ${RESOURCE_GROUP}"
+          echo ""
+
+          # List all Container Apps Jobs in the resource group
+          ALL_JOBS=$(az containerapp job list \
+            --resource-group "${RESOURCE_GROUP}" \
+            --query "[].name" \
+            -o tsv 2>/dev/null) || true
+
+          if [ -z "${ALL_JOBS}" ]; then
+            echo "⚠️ No Container Apps Jobs found in resource group: ${RESOURCE_GROUP}"
+            echo ""
+            echo "   Verify the resource group name matches where your runners are deployed."
+            echo "   Expected pattern: rg-ai-lz-bicep-<env>-<region>-<version>"
+            echo ""
+            echo "runner_jobs=" >> "$GITHUB_OUTPUT"
+            echo "runner_count=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "📋 All Container Apps Jobs found:"
+          echo "${ALL_JOBS}" | while read -r job; do
+            echo "   - ${job}"
+          done
+          echo ""
+
+          # Filter to jobs that have a 'keda-auth-token' secret (these are GitHub runner jobs)
+          RUNNER_JOBS=""
+          RUNNER_COUNT=0
+          NON_RUNNER_COUNT=0
+
+          while IFS= read -r JOB_NAME; do
+            [ -z "${JOB_NAME}" ] && continue
+
+            # Check if this job has the keda-auth-token secret
+            HAS_KEDA_SECRET=$(az containerapp job secret list \
+              --name "${JOB_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --query "[?name=='keda-auth-token'].name" \
+              -o tsv 2>/dev/null) || true
+
+            if [ -n "${HAS_KEDA_SECRET}" ]; then
+              echo "   ✅ ${JOB_NAME} — runner job (has keda-auth-token)"
+
+              if [ -n "${RUNNER_JOBS}" ]; then
+                RUNNER_JOBS="${RUNNER_JOBS},${JOB_NAME}"
+              else
+                RUNNER_JOBS="${JOB_NAME}"
+              fi
+              RUNNER_COUNT=$((RUNNER_COUNT + 1))
+            else
+              echo "   ⏭️  ${JOB_NAME} — skipped (no keda-auth-token secret)"
+              NON_RUNNER_COUNT=$((NON_RUNNER_COUNT + 1))
+            fi
+          done <<< "${ALL_JOBS}"
+
+          echo ""
+          echo "📊 Discovery Summary:"
+          echo "   Runner jobs found:  ${RUNNER_COUNT}"
+          echo "   Non-runner skipped: ${NON_RUNNER_COUNT}"
+          echo ""
+
+          if [ "${RUNNER_COUNT}" -eq 0 ]; then
+            echo "⚠️ No runner jobs with keda-auth-token secret found."
+            echo "   Nothing to update."
+          fi
+
+          echo "runner_jobs=${RUNNER_JOBS}" >> "$GITHUB_OUTPUT"
+          echo "runner_count=${RUNNER_COUNT}" >> "$GITHUB_OUTPUT"
+
+      - name: Propagate PAT to Runner Jobs
+        if: steps.discover.outputs.runner_count != '0'
+        env:
+          NEW_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+
+          RESOURCE_GROUP="${{ steps.validate.outputs.resource_group }}"
+          RUNNER_JOBS="${{ steps.discover.outputs.runner_jobs }}"
+          RUNNER_COUNT="${{ steps.discover.outputs.runner_count }}"
+          DRY_RUN="${{ steps.validate.outputs.dry_run }}"
+
+          echo "🔄 ============================================"
+          echo "🔄 Step 3/4: Propagating PAT to Runner Jobs"
+          echo "🔄 ============================================"
+          echo ""
+          echo "   Jobs to update: ${RUNNER_COUNT}"
+          echo "   Dry run:        ${DRY_RUN}"
+          echo ""
+
+          SUCCESS_COUNT=0
+          FAIL_COUNT=0
+          FAILED_JOBS=""
+
+          # Split comma-separated job names and iterate
+          IFS=',' read -ra JOB_ARRAY <<< "${RUNNER_JOBS}"
+
+          for JOB_NAME in "${JOB_ARRAY[@]}"; do
+            [ -z "${JOB_NAME}" ] && continue
+
+            echo "─────────────────────────────────────────"
+            echo "📦 Job: ${JOB_NAME}"
+
+            if [ "${DRY_RUN}" == "true" ]; then
+              echo "   🧪 DRY RUN — would update keda-auth-token secret"
+              SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+              continue
+            fi
+
+            # Update the keda-auth-token secret with the new PAT
+            if az containerapp job secret set \
+              --name "${JOB_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --secrets "keda-auth-token=${NEW_PAT}" \
+              --output none 2>/dev/null; then
+              echo "   ✅ Secret updated successfully"
+              SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+            else
+              echo "   ❌ Failed to update secret"
+              FAIL_COUNT=$((FAIL_COUNT + 1))
+              if [ -n "${FAILED_JOBS}" ]; then
+                FAILED_JOBS="${FAILED_JOBS}, ${JOB_NAME}"
+              else
+                FAILED_JOBS="${JOB_NAME}"
+              fi
+            fi
+          done
+
+          echo ""
+          echo "─────────────────────────────────────────"
+          echo ""
+          echo "📊 Propagation Summary:"
+          echo "   ✅ Succeeded: ${SUCCESS_COUNT}/${RUNNER_COUNT}"
+
+          if [ "${FAIL_COUNT}" -gt 0 ]; then
+            echo "   ❌ Failed:    ${FAIL_COUNT}/${RUNNER_COUNT}"
+            echo "   Failed jobs:  ${FAILED_JOBS}"
+            echo ""
+            echo "   To retry failed jobs manually:"
+            for FAILED_JOB in ${FAILED_JOBS//,/ }; do
+              echo "     az containerapp job secret set \\"
+              echo "       --name \"${FAILED_JOB}\" \\"
+              echo "       --resource-group \"${RESOURCE_GROUP}\" \\"
+              echo "       --secrets \"keda-auth-token=<NEW_PAT_VALUE>\""
+              echo ""
+            done
+            exit 1
+          fi
+
+          if [ "${DRY_RUN}" == "true" ]; then
+            echo ""
+            echo "🧪 DRY RUN COMPLETE — No secrets were modified."
+            echo "   Re-run without dry-run to apply changes."
+          fi
+
+      - name: Verify KEDA Polling
+        if: steps.discover.outputs.runner_count != '0' && inputs.dry-run == false
+        env:
+          NEW_PAT: ${{ secrets.RUNNER_GITHUB_PAT }}
+        run: |
+          set -euo pipefail
+
+          RESOURCE_GROUP="${{ steps.validate.outputs.resource_group }}"
+          RUNNER_JOBS="${{ steps.discover.outputs.runner_jobs }}"
+
+          echo "✅ ============================================"
+          echo "✅ Step 4/4: Verifying KEDA Polling"
+          echo "✅ ============================================"
+          echo ""
+
+          # Wait for KEDA to pick up the new secret (KEDA polls on its configured interval)
+          echo "⏳ Waiting 30 seconds for KEDA to refresh credentials..."
+          sleep 30
+
+          # For each runner job, check the target repo to verify PAT access
+          IFS=',' read -ra JOB_ARRAY <<< "${RUNNER_JOBS}"
+
+          VERIFY_SUCCESS=0
+          VERIFY_FAIL=0
+
+          for JOB_NAME in "${JOB_ARRAY[@]}"; do
+            [ -z "${JOB_NAME}" ] && continue
+
+            # Extract the target repo from the KEDA scaler metadata
+            TARGET_OWNER=$(az containerapp job show \
+              --name "${JOB_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --query "properties.configuration.eventTriggerConfig.scale.rules[0].metadata.owner" \
+              -o tsv 2>/dev/null) || true
+
+            TARGET_REPO=$(az containerapp job show \
+              --name "${JOB_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --query "properties.configuration.eventTriggerConfig.scale.rules[0].metadata.repos" \
+              -o tsv 2>/dev/null) || true
+
+            if [ -z "${TARGET_OWNER}" ] || [ -z "${TARGET_REPO}" ]; then
+              echo "⚠️ ${JOB_NAME}: Could not extract target repo — skipping verification"
+              continue
+            fi
+
+            # Verify the new PAT can access the target repo's workflow runs
+            VERIFY_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${NEW_PAT}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${TARGET_OWNER}/${TARGET_REPO}/actions/runs?per_page=1" 2>&1) || true
+
+            if [ "$VERIFY_CODE" == "200" ]; then
+              echo "✅ ${JOB_NAME} → ${TARGET_OWNER}/${TARGET_REPO} (HTTP 200)"
+              VERIFY_SUCCESS=$((VERIFY_SUCCESS + 1))
+            else
+              echo "❌ ${JOB_NAME} → ${TARGET_OWNER}/${TARGET_REPO} (HTTP ${VERIFY_CODE})"
+              VERIFY_FAIL=$((VERIFY_FAIL + 1))
+            fi
+          done
+
+          echo ""
+          echo "📊 Verification Summary:"
+          echo "   ✅ Verified: ${VERIFY_SUCCESS}"
+
+          if [ "${VERIFY_FAIL}" -gt 0 ]; then
+            echo "   ❌ Failed:   ${VERIFY_FAIL}"
+            echo ""
+            echo "⚠️ Some verifications failed. Possible causes:"
+            echo "   - PAT may not have SSO authorization for the target organization"
+            echo "   - PAT may lack 'repo' scope for private repositories"
+            echo "   - Target repository may have been deleted or transferred"
+            echo ""
+            echo "   Check PAT scopes at: https://github.com/settings/tokens"
+            exit 1
+          fi
+
+          echo ""
+          echo "🎉 ============================================"
+          echo "🎉 PAT Rotation Complete!"
+          echo "🎉 ============================================"
+          echo ""
+          echo "   All runner jobs have been updated with the new PAT."
+          echo "   KEDA scalers will use the new credentials on their"
+          echo "   next polling cycle (typically within 15–60 seconds)."
+          echo ""
+          echo "📋 Next rotation reminder:"
+          echo "   Set a calendar reminder before the PAT expires to"
+          echo "   repeat this process. Consider using GitHub's"
+          echo "   token expiration notification emails."
+
+      - name: Rotation Summary
+        if: always()
+        run: |
+          RUNNER_COUNT="${{ steps.discover.outputs.runner_count }}"
+          DRY_RUN="${{ steps.validate.outputs.dry_run }}"
+
+          echo ""
+          echo "═══════════════════════════════════════════"
+          echo "🔑 PAT ROTATION SUMMARY"
+          echo "═══════════════════════════════════════════"
+          echo ""
+          echo "   Environment:    ${{ inputs.environment }}"
+          echo "   Resource Group: ${{ inputs.resource-group }}"
+          echo "   Runner Jobs:    ${RUNNER_COUNT:-0}"
+          echo "   Dry Run:        ${DRY_RUN:-false}"
+          echo ""
+
+          if [ "${RUNNER_COUNT:-0}" -eq 0 ]; then
+            echo "   ⚠️  No runner jobs found — nothing updated"
+          elif [ "${DRY_RUN}" == "true" ]; then
+            echo "   🧪 Dry run complete — no changes made"
+          else
+            echo "   ✅ PAT propagated to all runner jobs"
+          fi
+          echo ""
+          echo "═══════════════════════════════════════════"

@@ -1,0 +1,38 @@
+# .NET Build Artifacts
+bin/
+obj/
+*.user
+*.suo
+
+# Development Configuration (contains secrets)
+appsettings.Development.json
+
+# Test Results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# Visual Studio
+.vs/
+.vscode/
+
+# User-specific files
+*.userprefs
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Rider
+.idea/
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+
+# Logs
+*.log
+logs/

@@ -1,0 +1,505 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "4962302148688058990"
+    }
+  },
+  "parameters": {
+    "vNetDefinition": {
+      "type": "object",
+      "metadata": {
+        "description": "Required. Virtual network definition to determine Windows 365 subnet configuration."
+      }
+    },
+    "firewallPolicyDefinition": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Optional. Firewall policy definition with optional custom network and application rules."
+      }
+    },
+    "defaultPriority": {
+      "type": "int",
+      "defaultValue": 400,
+      "metadata": {
+        "description": "Required. Default rule collection group priority."
+      }
+    },
+    "subnetAddressPrefixes": {
+      "type": "object",
+      "defaultValue": {
+        "bastionSubnet": "10.203.0.64/26",
+        "jumpboxSubnet": "10.203.96.0/20"
+      },
+      "metadata": {
+        "description": "Optional. Subnet address prefixes for Bastion and JumpBox connectivity rules."
+      }
+    }
+  },
+  "variables": {
+    "windows365Subnet": "[if(contains(parameters('vNetDefinition'), 'subnets'), filter(parameters('vNetDefinition').subnets, lambda('subnet', equals(toLower(lambdaVariables('subnet').name), 'windows365subnet'))), createArray())]",
+    "windows365SubnetEnabled": "[if(greater(length(variables('windows365Subnet')), 0), coalesce(tryGet(variables('windows365Subnet')[0], 'enabled'), true()), false())]",
+    "windows365SubnetPrefix": "[if(greater(length(variables('windows365Subnet')), 0), variables('windows365Subnet')[0].addressPrefix, if(and(contains(parameters('vNetDefinition'), 'addressPrefixes'), greater(length(parameters('vNetDefinition').addressPrefixes), 0)), cidrSubnet(parameters('vNetDefinition').addressPrefixes[0], 20, 7), '10.0.112.0/20'))]",
+    "vnetAddressPrefix": "[if(and(contains(parameters('vNetDefinition'), 'addressPrefixes'), greater(length(parameters('vNetDefinition').addressPrefixes), 0)), parameters('vNetDefinition').addressPrefixes[0], '10.0.0.0/8')]",
+    "aadLoginHostWithSlash": "[replace(replace(environment().authentication.loginEndpoint, 'https://', ''), 'http://', '')]",
+    "aadLoginHost": "[replace(variables('aadLoginHostWithSlash'), '/', '')]",
+    "coreSuffix": "[environment().suffixes.storage]",
+    "windows365FirewallApplicationRules": [
+      {
+        "name": "Windows365-FQDNTags",
+        "description": "Allow Windows 365 Cloud PC to required Microsoft services via FQDN tags",
+        "ruleType": "ApplicationRule",
+        "fqdnTags": [
+          "Windows365",
+          "MicrosoftIntune"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "Windows365-InfraEndpoints",
+        "description": "Allow Windows 365 Cloud PC infrastructure endpoints",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.infra.windows365.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "Windows365-CmdAgentEndpoints",
+        "description": "Allow Windows 365 Cloud PC command agent and registration endpoints",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.cmdagent.trafficmanager.net"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "Windows365-RegistrationEndpoints",
+        "description": "Allow Windows 365 Cloud PC registration endpoints",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "[variables('aadLoginHost')]",
+          "login.live.com",
+          "enterpriseregistration.windows.net"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "Windows365-DevicePlatformService",
+        "description": "Allow Windows 365 Cloud PC device platform service",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.agent.deviceplatform.service.windows-static.microsoft"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "DefenderEndpoint-Telemetry",
+        "description": "Allow Windows 365 Cloud PC to Microsoft Defender for Endpoint telemetry service",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "sense.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "DefenderEndpoint-SecurityCenter",
+        "description": "Allow Windows 365 Cloud PC to Microsoft Defender Security Center portal",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.securitycenter.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "DefenderEndpoint-WindowsDefenderUpdates",
+        "description": "Allow Windows 365 Cloud PC to Windows Defender update and telemetry services",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.wd.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      }
+    ],
+    "windows365FirewallNetworkRules": [
+      {
+        "name": "Windows365-WindowsActivation",
+        "description": "Allow Windows 365 Cloud PC to Windows Activation (KMS) service",
+        "ruleType": "NetworkRule",
+        "destinationFqdns": [
+          "[format('azkms.{0}', variables('coreSuffix'))]"
+        ],
+        "destinationPorts": [
+          "1688"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      },
+      {
+        "name": "Windows365-IoTHubRegistration-Complete",
+        "description": "Allow Windows 365 Cloud PC to all Azure IoT Hub endpoints for device registration (ports 443 and 5671)",
+        "ruleType": "NetworkRule",
+        "destinationFqdns": [
+          "global.azure-devices-provisioning.net",
+          "hm-iot-in-prod-prap01.azure-devices.net",
+          "hm-iot-in-prod-prau01.azure-devices.net",
+          "hm-iot-in-prod-preu01.azure-devices.net",
+          "hm-iot-in-prod-prna01.azure-devices.net",
+          "hm-iot-in-prod-prna02.azure-devices.net",
+          "hm-iot-in-2-prod-preu01.azure-devices.net",
+          "hm-iot-in-2-prod-prna01.azure-devices.net",
+          "hm-iot-in-3-prod-preu01.azure-devices.net",
+          "hm-iot-in-3-prod-prna01.azure-devices.net",
+          "hm-iot-in-4-prod-prna01.azure-devices.net"
+        ],
+        "destinationPorts": [
+          "443",
+          "5671"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      },
+      {
+        "name": "Windows365-TURN-UDP",
+        "description": "Allow Windows 365 Cloud PC UDP connectivity for TURN relay",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "51.5.0.0/16"
+        ],
+        "destinationPorts": [
+          "3478"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "ipProtocols": [
+          "UDP"
+        ]
+      },
+      {
+        "name": "Windows365-RDPShortpath-STUN",
+        "description": "Allow Windows 365 Cloud PC RDP Shortpath (public networks) STUN connectivity - uses IP range for WindowsVirtualDesktop service tag (UDP requires IP addresses, not FQDNs)",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "WindowsVirtualDesktop"
+        ],
+        "destinationPorts": [
+          "3478"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "ipProtocols": [
+          "UDP"
+        ]
+      },
+      {
+        "name": "Windows365-NTP",
+        "description": "Allow Windows 365 Cloud PC to Network Time Protocol (NTP) service",
+        "ruleType": "NetworkRule",
+        "destinationFqdns": [
+          "time.windows.com"
+        ],
+        "destinationPorts": [
+          "123"
+        ],
+        "sourceAddresses": [
+          "[variables('windows365SubnetPrefix')]"
+        ],
+        "ipProtocols": [
+          "UDP"
+        ]
+      }
+    ],
+    "bastionToJumpboxNetworkRules": [
+      {
+        "name": "BastionToJumpbox-RDP-SSH",
+        "description": "Allow Azure Bastion to reach JumpBox VMs for RDP and SSH sessions",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "[parameters('subnetAddressPrefixes').jumpboxSubnet]"
+        ],
+        "destinationPorts": [
+          "3389",
+          "22"
+        ],
+        "sourceAddresses": [
+          "[parameters('subnetAddressPrefixes').bastionSubnet]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      },
+      {
+        "name": "JumpboxToBastion-Management",
+        "description": "Allow JumpBox VMs to respond to Bastion management connections",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "[parameters('subnetAddressPrefixes').bastionSubnet]"
+        ],
+        "destinationPorts": [
+          "443",
+          "8080",
+          "5701"
+        ],
+        "sourceAddresses": [
+          "[parameters('subnetAddressPrefixes').jumpboxSubnet]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      }
+    ],
+    "defaultDefenderEndpointApplicationRules": [
+      {
+        "name": "DefenderEndpoint-Telemetry-AllWorkloads",
+        "description": "Allow all Windows workloads to Microsoft Defender for Endpoint telemetry service",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "sense.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "DefenderEndpoint-SecurityCenter-AllWorkloads",
+        "description": "Allow all Windows workloads to Microsoft Defender Security Center portal",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.securitycenter.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      },
+      {
+        "name": "DefenderEndpoint-WindowsDefenderUpdates-AllWorkloads",
+        "description": "Allow all Windows workloads to Windows Defender update and telemetry services",
+        "ruleType": "ApplicationRule",
+        "targetFqdns": [
+          "*.wd.microsoft.com"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "protocols": [
+          {
+            "port": 443,
+            "protocolType": "Https"
+          }
+        ]
+      }
+    ],
+    "defaultOutboundNetworkRuleset": [
+      {
+        "name": "OutboundToInternet",
+        "description": "Allow traffic outbound to the Internet",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "*"
+        ],
+        "destinationPorts": [
+          "443",
+          "80"
+        ],
+        "sourceAddresses": [
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16"
+        ],
+        "ipProtocols": [
+          "TCP",
+          "UDP"
+        ]
+      },
+      {
+        "name": "WindowsActivation-KMS",
+        "description": "Allow Windows VMs (jumpbox, devops agents, etc.) to reach Azure KMS for Windows activation",
+        "ruleType": "NetworkRule",
+        "destinationFqdns": [
+          "[format('azkms.{0}', variables('coreSuffix'))]",
+          "[format('kms.{0}', variables('coreSuffix'))]"
+        ],
+        "destinationPorts": [
+          "1688"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      },
+      {
+        "name": "NTP-TimeSync",
+        "description": "Allow all workload subnets to reach NTP service for time synchronization",
+        "ruleType": "NetworkRule",
+        "destinationFqdns": [
+          "time.windows.com",
+          "time.azure.com"
+        ],
+        "destinationPorts": [
+          "123"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "ipProtocols": [
+          "UDP"
+        ]
+      },
+      {
+        "name": "AzureMonitor-Telemetry",
+        "description": "Allow workload subnets to send telemetry to Azure Monitor using Service Tag",
+        "ruleType": "NetworkRule",
+        "destinationAddresses": [
+          "AzureMonitor"
+        ],
+        "destinationPorts": [
+          "443"
+        ],
+        "sourceAddresses": [
+          "[variables('vnetAddressPrefix')]"
+        ],
+        "ipProtocols": [
+          "TCP"
+        ]
+      }
+    ],
+    "firewallPolicyNetworkRuleset": "[concat(variables('defaultOutboundNetworkRuleset'), variables('bastionToJumpboxNetworkRules'), if(variables('windows365SubnetEnabled'), variables('windows365FirewallNetworkRules'), createArray()), coalesce(tryGet(parameters('firewallPolicyDefinition'), 'network_rules'), createArray()))]",
+    "firewallPolicyApplicationRuleset": "[concat(variables('defaultDefenderEndpointApplicationRules'), if(variables('windows365SubnetEnabled'), variables('windows365FirewallApplicationRules'), createArray()), coalesce(tryGet(parameters('firewallPolicyDefinition'), 'application_rules'), createArray()))]",
+    "firewallPolicyRuleCollectionGroupName": "[coalesce(tryGet(parameters('firewallPolicyDefinition'), 'network_policy_rule_collection_group_name'), 'NetworkRuleCollectionGroup')]",
+    "firewallPolicyRuleCollectionGroupNetworkRuleCollection": [
+      {
+        "ruleCollectionType": "FirewallPolicyFilterRuleCollection",
+        "action": {
+          "type": "Allow"
+        },
+        "name": "[variables('firewallPolicyRuleCollectionGroupName')]",
+        "priority": "[parameters('defaultPriority')]",
+        "rules": "[variables('firewallPolicyNetworkRuleset')]"
+      }
+    ],
+    "firewallPolicyRuleCollectionGroupApplicationRuleCollection": "[if(not(empty(variables('firewallPolicyApplicationRuleset'))), createArray(createObject('ruleCollectionType', 'FirewallPolicyFilterRuleCollection', 'action', createObject('type', 'Allow'), 'name', 'ApplicationRuleCollection', 'priority', add(parameters('defaultPriority'), 100), 'rules', variables('firewallPolicyApplicationRuleset'))), createArray())]",
+    "ruleCollectionGroups": [
+      {
+        "name": "[variables('firewallPolicyRuleCollectionGroupName')]",
+        "priority": "[parameters('defaultPriority')]",
+        "ruleCollections": "[concat(variables('firewallPolicyRuleCollectionGroupNetworkRuleCollection'), variables('firewallPolicyRuleCollectionGroupApplicationRuleCollection'))]"
+      }
+    ]
+  },
+  "resources": [],
+  "outputs": {
+    "ruleCollectionGroups": {
+      "type": "array",
+      "metadata": {
+        "description": "Rule collection groups for the firewall policy with Windows 365 Cloud PC support."
+      },
+      "value": "[variables('ruleCollectionGroups')]"
+    },
+    "windows365SubnetEnabled": {
+      "type": "bool",
+      "metadata": {
+        "description": "Indicates whether Windows 365 subnet is enabled and rules are included."
+      },
+      "value": "[variables('windows365SubnetEnabled')]"
+    },
+    "windows365SubnetPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "Windows 365 subnet address prefix used in firewall rules."
+      },
+      "value": "[variables('windows365SubnetPrefix')]"
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "languageVersion": "2.0",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "3246551298765468912"
+    }
+  },
+  "parameters": {
+    "containerAppsEnvironmentResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Azure Container Apps Managed Environment resource ID."
+      }
+    },
+    "securityGroupObjectIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "defaultValue": [],
+      "metadata": {
+        "description": "Optional. Security Group Object IDs to grant Container Apps Contributor role."
+      }
+    }
+  },
+  "resources": {
+    "containerAppsEnvironment": {
+      "existing": true,
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2024-03-01",
+      "name": "[last(split(parameters('containerAppsEnvironmentResourceId'), '/'))]"
+    },
+    "securityGroupsToContainerAppsEnv": {
+      "copy": {
+        "name": "securityGroupsToContainerAppsEnv",
+        "count": "[length(parameters('securityGroupObjectIds'))]"
+      },
+      "condition": "[not(empty(parameters('securityGroupObjectIds')[copyIndex()]))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.App/managedEnvironments/{0}', last(split(parameters('containerAppsEnvironmentResourceId'), '/')))]",
+      "name": "[guid(parameters('securityGroupObjectIds')[copyIndex()], 'Container Apps Contributor', resourceId('Microsoft.App/managedEnvironments', last(split(parameters('containerAppsEnvironmentResourceId'), '/'))), string(copyIndex()))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '358470bc-b998-42bd-ab17-a7e34c199c0f')]",
+        "principalId": "[parameters('securityGroupObjectIds')[copyIndex()]]",
+        "principalType": "Group",
+        "description": "Grants Security Group full management of Container Apps, including creation, deletion, and updates."
+      }
+    }
+  },
+  "outputs": {
+    "securityGroupRoleAssignmentIds": {
+      "type": "array",
+      "metadata": {
+        "description": "Security Groups Container Apps Contributor role assignment IDs."
+      },
+      "copy": {
+        "count": "[length(parameters('securityGroupObjectIds'))]",
+        "input": "[if(not(empty(parameters('securityGroupObjectIds')[copyIndex()])), extensionResourceId(resourceId('Microsoft.App/managedEnvironments', last(split(parameters('containerAppsEnvironmentResourceId'), '/'))), 'Microsoft.Authorization/roleAssignments', guid(parameters('securityGroupObjectIds')[copyIndex()], 'Container Apps Contributor', resourceId('Microsoft.App/managedEnvironments', last(split(parameters('containerAppsEnvironmentResourceId'), '/'))), string(copyIndex()))), '')]"
+      }
+    }
+  }
+}

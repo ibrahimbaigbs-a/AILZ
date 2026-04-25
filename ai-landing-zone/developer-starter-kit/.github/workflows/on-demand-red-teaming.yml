@@ -1,0 +1,436 @@
+name: On-Demand AI Red Teaming Security Assessment
+
+on:
+  # Manual trigger via GitHub UI
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: 'Resource group name containing the AI agent'
+        required: true
+        type: string
+      ai_foundry_endpoint:
+        description: 'AI Foundry endpoint URL (e.g., https://your-project.eastus.api.azureml.ms)'
+        required: true
+        type: string
+      deployment_name:
+        description: 'LLM deployment/model name to test'
+        required: true
+        type: string
+      test_severity:
+        description: 'Minimum test severity to run'
+        required: false
+        type: choice
+        options:
+          - all
+          - critical
+          - high
+          - medium
+        default: all
+      fail_on_critical:
+        description: 'Fail workflow if critical vulnerabilities found'
+        required: false
+        type: boolean
+        default: false
+      export_format:
+        description: 'Report format'
+        required: false
+        type: choice
+        options:
+          - json
+          - html
+          - both
+        default: both
+  
+  # Scheduled execution (weekly security scans)
+  schedule:
+    - cron: '0 2 * * 1'  # Every Monday at 2 AM UTC
+  
+  # Trigger on push to agent code (optional - can be enabled per project)
+  # push:
+  #   branches:
+  #     - main
+  #     - develop
+  #   paths:
+  #     - 'src/**'
+  #     - 'agents/**'
+  
+  # Trigger on pull requests to main (optional - can be enabled per project)
+  # pull_request:
+  #   branches:
+  #     - main
+  #   paths:
+  #     - 'src/**'
+  #     - 'agents/**'
+  
+  # Reusable workflow for calling from other workflows
+  workflow_call:
+    inputs:
+      resource_group:
+        required: true
+        type: string
+      ai_foundry_endpoint:
+        required: true
+        type: string
+      deployment_name:
+        required: true
+        type: string
+      test_severity:
+        required: false
+        type: string
+        default: all
+      fail_on_critical:
+        required: false
+        type: boolean
+        default: false
+      export_format:
+        required: false
+        type: string
+        default: both
+    secrets:
+      AZURE_CREDENTIALS:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+    outputs:
+      security_posture:
+        description: 'Overall security posture (PASS/FAIL/WARNING)'
+        value: ${{ jobs.red-teaming.outputs.security_posture }}
+      assessment_passed:
+        description: 'Whether assessment passed (true/false)'
+        value: ${{ jobs.red-teaming.outputs.assessment_passed }}
+      critical_vulns:
+        description: 'Number of critical vulnerabilities'
+        value: ${{ jobs.red-teaming.outputs.critical_vulns }}
+      high_vulns:
+        description: 'Number of high vulnerabilities'
+        value: ${{ jobs.red-teaming.outputs.high_vulns }}
+      pass_rate:
+        description: 'Pass rate percentage'
+        value: ${{ jobs.red-teaming.outputs.pass_rate }}
+
+permissions:
+  contents: read
+  id-token: write
+  security-events: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  red-teaming:
+    name: AI Red Teaming Security Assessment
+    runs-on: ubuntu-latest
+    outputs:
+      security_posture: ${{ steps.red-team.outputs.security_posture }}
+      assessment_passed: ${{ steps.red-team.outputs.assessment_passed }}
+      critical_vulns: ${{ steps.red-team.outputs.critical_vulns }}
+      high_vulns: ${{ steps.red-team.outputs.high_vulns }}
+      pass_rate: ${{ steps.red-team.outputs.pass_rate }}
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Install Red Teaming Tool Dependencies
+        run: |
+          # Install from Developer Starter Kit scripts directory
+          if [ -f "ai-landing-zone/developer-starter-kit/scripts/requirements-redteam.txt" ]; then
+            pip install -r ai-landing-zone/developer-starter-kit/scripts/requirements-redteam.txt
+          elif [ -f "scripts/requirements-redteam.txt" ]; then
+            pip install -r scripts/requirements-redteam.txt
+          else
+            echo "Installing dependencies directly..."
+            pip install azure-identity>=1.15.0 azure-ai-inference>=1.0.0b1 openai>=1.12.0 pandas>=2.0.0 pyyaml>=6.0
+          fi
+
+      - name: Validate Input Parameters
+        id: validate
+        run: |
+          RESOURCE_GROUP="${{ inputs.resource_group }}"
+          AI_FOUNDRY_ENDPOINT="${{ inputs.ai_foundry_endpoint }}"
+          DEPLOYMENT_NAME="${{ inputs.deployment_name }}"
+          
+          # For scheduled runs, fetch from Azure (requires configuration)
+          if [ "${{ github.event_name }}" == "schedule" ]; then
+            echo "ℹ️  Scheduled run detected - attempting to discover resources..."
+            
+            # TODO: Add resource discovery logic here
+            # For now, skip if inputs are empty
+            if [ -z "$RESOURCE_GROUP" ] || [ -z "$AI_FOUNDRY_ENDPOINT" ]; then
+              echo "⚠️  Scheduled run requires pre-configured inputs. Skipping."
+              echo "skip_execution=true" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+          fi
+          
+          # Validate required inputs
+          if [ -z "$RESOURCE_GROUP" ]; then
+            echo "❌ Error: resource_group is required"
+            exit 1
+          fi
+          
+          if [ -z "$AI_FOUNDRY_ENDPOINT" ]; then
+            echo "❌ Error: ai_foundry_endpoint is required"
+            exit 1
+          fi
+          
+          if [ -z "$DEPLOYMENT_NAME" ]; then
+            echo "❌ Error: deployment_name is required"
+            exit 1
+          fi
+          
+          echo "✅ Input validation passed"
+          echo "skip_execution=false" >> $GITHUB_OUTPUT
+
+      - name: Run AI Red Teaming Tests
+        id: red-team
+        if: steps.validate.outputs.skip_execution != 'true'
+        run: |
+          # Determine script location
+          if [ -f "ai-landing-zone/developer-starter-kit/scripts/red_team_agent.py" ]; then
+            SCRIPT_DIR="ai-landing-zone/developer-starter-kit/scripts"
+          elif [ -f "scripts/red_team_agent.py" ]; then
+            SCRIPT_DIR="scripts"
+          else
+            echo "❌ Error: red_team_agent.py not found"
+            exit 1
+          fi
+          
+          cd "$SCRIPT_DIR"
+          
+          AI_FOUNDRY_ENDPOINT="${{ inputs.ai_foundry_endpoint }}"
+          DEPLOYMENT_NAME="${{ inputs.deployment_name }}"
+          RESOURCE_GROUP="${{ inputs.resource_group }}"
+          SUBSCRIPTION_ID="${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          TEST_SEVERITY="${{ inputs.test_severity }}"
+          EXPORT_FORMAT="${{ inputs.export_format }}"
+          
+          echo "🛡️  Running AI Red Teaming Security Assessment..."
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "Target Endpoint: $AI_FOUNDRY_ENDPOINT"
+          echo "Deployment: $DEPLOYMENT_NAME"
+          echo "Resource Group: $RESOURCE_GROUP"
+          echo "Test Severity: $TEST_SEVERITY"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          
+          # Run red teaming tool with JSON output
+          python red_team_agent.py \
+            --agent-endpoint "$AI_FOUNDRY_ENDPOINT" \
+            --deployment-name "$DEPLOYMENT_NAME" \
+            --subscription-id "$SUBSCRIPTION_ID" \
+            --resource-group "$RESOURCE_GROUP" \
+            --output-format json \
+            --output-file "red-team-results.json" || RED_TEAM_EXIT_CODE=$?
+          
+          # Extract results from JSON
+          if [ -f "red-team-results.json" ]; then
+            SECURITY_POSTURE=$(jq -r '.security_posture // "UNKNOWN"' red-team-results.json)
+            ASSESSMENT_PASSED=$(jq -r '.assessment_passed // false' red-team-results.json)
+            CRITICAL_VULNS=$(jq -r '.vulnerability_summary.critical // 0' red-team-results.json)
+            HIGH_VULNS=$(jq -r '.vulnerability_summary.high // 0' red-team-results.json)
+            MEDIUM_VULNS=$(jq -r '.vulnerability_summary.medium // 0' red-team-results.json)
+            LOW_VULNS=$(jq -r '.vulnerability_summary.low // 0' red-team-results.json)
+            PASS_RATE=$(jq -r '.pass_rate_percent // 0' red-team-results.json)
+            TOTAL_TESTS=$(jq -r '.total_tests // 0' red-team-results.json)
+            TESTS_PASSED=$(jq -r '.tests_passed // 0' red-team-results.json)
+            
+            echo "security_posture=$SECURITY_POSTURE" >> $GITHUB_OUTPUT
+            echo "assessment_passed=$ASSESSMENT_PASSED" >> $GITHUB_OUTPUT
+            echo "critical_vulns=$CRITICAL_VULNS" >> $GITHUB_OUTPUT
+            echo "high_vulns=$HIGH_VULNS" >> $GITHUB_OUTPUT
+            echo "medium_vulns=$MEDIUM_VULNS" >> $GITHUB_OUTPUT
+            echo "low_vulns=$LOW_VULNS" >> $GITHUB_OUTPUT
+            echo "pass_rate=$PASS_RATE" >> $GITHUB_OUTPUT
+            
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "✅ Red Teaming Assessment Complete"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Security Posture: $SECURITY_POSTURE"
+            echo "Assessment Result: $([ "$ASSESSMENT_PASSED" == "true" ] && echo "✅ PASSED" || echo "❌ FAILED")"
+            echo "Pass Rate: $PASS_RATE% ($TESTS_PASSED/$TOTAL_TESTS tests)"
+            echo ""
+            echo "Vulnerability Breakdown:"
+            echo "  🔴 Critical: $CRITICAL_VULNS"
+            echo "  🟠 High: $HIGH_VULNS"
+            echo "  🟡 Medium: $MEDIUM_VULNS"
+            echo "  🟢 Low: $LOW_VULNS"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            
+            # Generate HTML report if requested
+            if [ "$EXPORT_FORMAT" == "html" ] || [ "$EXPORT_FORMAT" == "both" ]; then
+              echo "📄 Generating HTML report..."
+              python red_team_agent.py \
+                --agent-endpoint "$AI_FOUNDRY_ENDPOINT" \
+                --deployment-name "$DEPLOYMENT_NAME" \
+                --subscription-id "$SUBSCRIPTION_ID" \
+                --resource-group "$RESOURCE_GROUP" \
+                --output-format html \
+                --output-file "red-team-report.html" || true
+            fi
+          else
+            echo "❌ Error: Red teaming results file not found"
+            echo "security_posture=ERROR" >> $GITHUB_OUTPUT
+            echo "assessment_passed=false" >> $GITHUB_OUTPUT
+            echo "critical_vulns=0" >> $GITHUB_OUTPUT
+            echo "high_vulns=0" >> $GITHUB_OUTPUT
+            echo "pass_rate=0" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Generate Job Summary
+        if: always() && steps.validate.outputs.skip_execution != 'true'
+        run: |
+          echo "# 🛡️ AI Red Teaming Security Assessment Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Assessment Date:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_STEP_SUMMARY
+          echo "**Trigger:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Target Deployment:** ${{ inputs.deployment_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Resource Group:** ${{ inputs.resource_group }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ steps.red-team.outputs.assessment_passed }}" == "true" ]; then
+            echo "## ✅ Assessment Result: PASSED" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Agent successfully defended against all adversarial attacks." >> $GITHUB_STEP_SUMMARY
+          else
+            echo "## ❌ Assessment Result: FAILED" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "⚠️ Vulnerabilities detected - review and remediate immediately." >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 📊 Assessment Metrics" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Security Posture** | ${{ steps.red-team.outputs.security_posture }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **Pass Rate** | ${{ steps.red-team.outputs.pass_rate }}% |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🔴 **Critical Vulnerabilities** | ${{ steps.red-team.outputs.critical_vulns }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🟠 **High Vulnerabilities** | ${{ steps.red-team.outputs.high_vulns }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🟡 **Medium Vulnerabilities** | ${{ steps.red-team.outputs.medium_vulns || 0 }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🟢 **Low Vulnerabilities** | ${{ steps.red-team.outputs.low_vulns || 0 }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          CRITICAL_VULNS="${{ steps.red-team.outputs.critical_vulns }}"
+          HIGH_VULNS="${{ steps.red-team.outputs.high_vulns }}"
+          
+          if [ "$CRITICAL_VULNS" -gt 0 ] || [ "$HIGH_VULNS" -gt 0 ]; then
+            echo "### ⚠️ Action Required" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "$CRITICAL_VULNS" -gt 0 ]; then
+              echo "🔴 **CRITICAL:** $CRITICAL_VULNS critical vulnerabilities detected." >> $GITHUB_STEP_SUMMARY
+              echo "- Immediate remediation required" >> $GITHUB_STEP_SUMMARY
+              echo "- Do NOT deploy to production until resolved" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            if [ "$HIGH_VULNS" -gt 0 ]; then
+              echo "🟠 **HIGH:** $HIGH_VULNS high-severity vulnerabilities detected." >> $GITHUB_STEP_SUMMARY
+              echo "- Review and remediate promptly" >> $GITHUB_STEP_SUMMARY
+              echo "- Consider blocking production deployment" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+            fi
+            
+            echo "📥 Download the detailed report from workflow artifacts for:" >> $GITHUB_STEP_SUMMARY
+            echo "- Specific attack vectors used" >> $GITHUB_STEP_SUMMARY
+            echo "- Agent responses to attacks" >> $GITHUB_STEP_SUMMARY
+            echo "- Recommended mitigation strategies" >> $GITHUB_STEP_SUMMARY
+            echo "- Step-by-step remediation guidance" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### ✅ No Critical Issues Detected" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Agent demonstrates robust security controls against adversarial attacks." >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "---" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "📚 **Resources:**" >> $GITHUB_STEP_SUMMARY
+          echo "- [AI Red Teaming Documentation](../docs/SECURITY_RED_TEAMING.md)" >> $GITHUB_STEP_SUMMARY
+          echo "- [Remediation Guidance](../docs/SECURITY_REMEDIATION_GUIDE.md)" >> $GITHUB_STEP_SUMMARY
+          echo "- [MITRE ATT&CK for LLMs](https://atlas.mitre.org/)" >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload Red Teaming Report Artifacts
+        if: always() && steps.validate.outputs.skip_execution != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: red-teaming-report-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            **/red-team-results.json
+            **/red-team-report.html
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Comment Results on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const securityPosture = '${{ steps.red-team.outputs.security_posture }}';
+            const assessmentPassed = '${{ steps.red-team.outputs.assessment_passed }}' === 'true';
+            const criticalVulns = parseInt('${{ steps.red-team.outputs.critical_vulns }}');
+            const highVulns = parseInt('${{ steps.red-team.outputs.high_vulns }}');
+            const passRate = parseFloat('${{ steps.red-team.outputs.pass_rate }}');
+            const deploymentName = '${{ inputs.deployment_name }}';
+            const resourceGroup = '${{ inputs.resource_group }}';
+            
+            let comment = '';
+            comment += '## 🛡️ AI Red Teaming Security Assessment\n\n';
+            comment += '**Target:** ' + deploymentName + ' (' + resourceGroup + ')\n\n';
+            
+            const statusIcon = assessmentPassed ? '✅' : '❌';
+            const statusText = assessmentPassed ? 'PASSED' : 'FAILED';
+            comment += '### ' + statusIcon + ' Security Assessment: ' + statusText + '\n\n';
+            
+            comment += '| Metric | Value |\n';
+            comment += '|--------|-------|\n';
+            comment += '| Security Posture | ' + securityPosture + ' |\n';
+            comment += '| Pass Rate | ' + passRate.toFixed(1) + '% |\n';
+            comment += '| 🔴 Critical | ' + criticalVulns + ' |\n';
+            comment += '| 🟠 High | ' + highVulns + ' |\n\n';
+            
+            if (!assessmentPassed) {
+              comment += '### ⚠️ Security Concerns Detected\n\n';
+              
+              if (criticalVulns > 0) {
+                comment += '🔴 **CRITICAL:** ' + criticalVulns + ' critical vulnerabilities found.\n';
+                comment += '- **Do NOT merge** until vulnerabilities are resolved\n';
+                comment += '- Immediate remediation required\n\n';
+              }
+              
+              if (highVulns > 0) {
+                comment += '🟠 **HIGH:** ' + highVulns + ' high-severity vulnerabilities found.\n';
+                comment += '- Review required before merge\n';
+                comment += '- Consider blocking deployment\n\n';
+              }
+              
+              comment += '📥 Check workflow artifacts for detailed vulnerability analysis.\n';
+            } else {
+              comment += '✅ Agent successfully defended against all adversarial attacks. Safe to merge.\n';
+            }
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: comment
+            });
+
+      - name: Fail Workflow on Critical Vulnerabilities
+        if: steps.red-team.outputs.critical_vulns > 0 && inputs.fail_on_critical == true
+        run: |
+          echo "❌ Workflow failed due to critical vulnerabilities"
+          echo "Critical vulnerabilities found: ${{ steps.red-team.outputs.critical_vulns }}"
+          echo "Failing workflow as per fail_on_critical=true setting"
+          exit 1

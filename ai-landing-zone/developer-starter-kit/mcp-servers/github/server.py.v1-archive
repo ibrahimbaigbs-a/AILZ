@@ -1,0 +1,343 @@
+"""
+GitHub MCP Server
+
+Provides Model Context Protocol (MCP) tools for interacting with GitHub:
+- Repository management (list, create, search)
+- Pull request operations (list, create, review)
+- Issue tracking (list, create, comment)
+- Code search and file operations
+- Organization and team management
+
+Requires GITHUB_TOKEN environment variable for authentication.
+"""
+
+import os
+import logging
+import uvicorn
+from typing import List, Dict, Any, Optional
+from datetime import datetime
+
+from github import Github, GithubException
+from fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.responses import JSONResponse
+
+# Configure logging
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Initialize GitHub client
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+if not GITHUB_TOKEN:
+    logger.warning("⚠️  GITHUB_TOKEN not set - MCP server will have limited functionality")
+    github_client = None
+else:
+    try:
+        github_client = Github(GITHUB_TOKEN)
+        user = github_client.get_user()
+        logger.info(f"✅ GitHub client initialized for user: {user.login}")
+    except Exception as e:
+        logger.error(f"❌ Failed to initialize GitHub client: {e}")
+        github_client = None
+
+# Create MCP server
+mcp = FastMCP("GitHub MCP Server")
+
+@mcp.tool(description="""
+    List repositories for the authenticated user or a specified organization.
+    
+    Args:
+        owner (str, optional): GitHub username or organization name. If not provided, lists authenticated user's repos.
+        type (str, optional): Filter by repository type: 'all', 'owner', 'public', 'private', 'member'. Default: 'all'
+        sort (str, optional): Sort by: 'created', 'updated', 'pushed', 'full_name'. Default: 'updated'
+        limit (int, optional): Maximum number of repositories to return. Default: 30
+    
+    Returns:
+        dict: List of repositories with name, description, URL, visibility, and metadata
+    """)
+def list_repositories(
+    owner: Optional[str] = None,
+    type: str = "all",
+    sort: str = "updated",
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing repositories: owner={owner}, type={type}, sort={sort}, limit={limit}")
+    
+    if not github_client:
+        return {"error": "GitHub client not initialized. Set GITHUB_TOKEN environment variable."}
+    
+    try:
+        if owner:
+            # Get repos for specific user or org
+            try:
+                entity = github_client.get_organization(owner)
+                repos = entity.get_repos(type=type, sort=sort)
+            except GithubException:
+                entity = github_client.get_user(owner)
+                repos = entity.get_repos(type=type, sort=sort)
+        else:
+            # Get authenticated user's repos
+            user = github_client.get_user()
+            repos = user.get_repos(type=type, sort=sort)
+        
+        # Convert to list with limit
+        repo_list = []
+        for i, repo in enumerate(repos):
+            if i >= limit:
+                break
+            repo_list.append({
+                "name": repo.name,
+                "full_name": repo.full_name,
+                "description": repo.description,
+                "url": repo.html_url,
+                "clone_url": repo.clone_url,
+                "private": repo.private,
+                "language": repo.language,
+                "stars": repo.stargazers_count,
+                "forks": repo.forks_count,
+                "open_issues": repo.open_issues_count,
+                "created_at": repo.created_at.isoformat() if repo.created_at else None,
+                "updated_at": repo.updated_at.isoformat() if repo.updated_at else None,
+            })
+        
+        logger.info(f"✅ Retrieved {len(repo_list)} repositories")
+        return {
+            "repositories": repo_list,
+            "count": len(repo_list),
+            "owner": owner or "authenticated_user"
+        }
+    
+    except GithubException as e:
+        logger.error(f"❌ GitHub API error: {e}")
+        return {"error": f"GitHub API error: {e.data.get('message', str(e))}", "status_code": e.status}
+    except Exception as e:
+        logger.error(f"❌ Error listing repositories: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    Search GitHub code across repositories.
+    
+    Args:
+        query (str): Search query (supports GitHub code search syntax)
+        language (str, optional): Filter by programming language
+        repo (str, optional): Search within specific repository (format: owner/repo)
+        limit (int, optional): Maximum number of results. Default: 20
+    
+    Returns:
+        dict: List of code search results with file path, repository, and code snippets
+    """)
+def search_code(
+    query: str,
+    language: Optional[str] = None,
+    repo: Optional[str] = None,
+    limit: int = 20
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Searching code: query='{query}', language={language}, repo={repo}")
+    
+    if not github_client:
+        return {"error": "GitHub client not initialized. Set GITHUB_TOKEN environment variable."}
+    
+    try:
+        # Build search query
+        search_query = query
+        if language:
+            search_query += f" language:{language}"
+        if repo:
+            search_query += f" repo:{repo}"
+        
+        # Execute search
+        results = github_client.search_code(search_query)
+        
+        # Convert to list with limit
+        code_results = []
+        for i, code in enumerate(results):
+            if i >= limit:
+                break
+            code_results.append({
+                "name": code.name,
+                "path": code.path,
+                "repository": code.repository.full_name,
+                "url": code.html_url,
+                "sha": code.sha,
+            })
+        
+        logger.info(f"✅ Found {len(code_results)} code results")
+        return {
+            "results": code_results,
+            "count": len(code_results),
+            "query": search_query
+        }
+    
+    except GithubException as e:
+        logger.error(f"❌ GitHub API error: {e}")
+        return {"error": f"GitHub API error: {e.data.get('message', str(e))}", "status_code": e.status}
+    except Exception as e:
+        logger.error(f"❌ Error searching code: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List pull requests for a repository.
+    
+    Args:
+        repo (str): Repository name (format: owner/repo)
+        state (str, optional): Filter by state: 'open', 'closed', 'all'. Default: 'open'
+        sort (str, optional): Sort by: 'created', 'updated', 'popularity', 'long-running'. Default: 'created'
+        limit (int, optional): Maximum number of PRs to return. Default: 30
+    
+    Returns:
+        dict: List of pull requests with title, author, status, and metadata
+    """)
+def list_pull_requests(
+    repo: str,
+    state: str = "open",
+    sort: str = "created",
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing PRs: repo={repo}, state={state}, sort={sort}")
+    
+    if not github_client:
+        return {"error": "GitHub client not initialized. Set GITHUB_TOKEN environment variable."}
+    
+    try:
+        repository = github_client.get_repo(repo)
+        pulls = repository.get_pulls(state=state, sort=sort)
+        
+        pr_list = []
+        for i, pr in enumerate(pulls):
+            if i >= limit:
+                break
+            pr_list.append({
+                "number": pr.number,
+                "title": pr.title,
+                "state": pr.state,
+                "author": pr.user.login,
+                "url": pr.html_url,
+                "created_at": pr.created_at.isoformat() if pr.created_at else None,
+                "updated_at": pr.updated_at.isoformat() if pr.updated_at else None,
+                "merged": pr.merged,
+                "mergeable": pr.mergeable,
+                "comments": pr.comments,
+                "commits": pr.commits,
+                "additions": pr.additions,
+                "deletions": pr.deletions,
+            })
+        
+        logger.info(f"✅ Retrieved {len(pr_list)} pull requests")
+        return {
+            "pull_requests": pr_list,
+            "count": len(pr_list),
+            "repository": repo
+        }
+    
+    except GithubException as e:
+        logger.error(f"❌ GitHub API error: {e}")
+        return {"error": f"GitHub API error: {e.data.get('message', str(e))}", "status_code": e.status}
+    except Exception as e:
+        logger.error(f"❌ Error listing pull requests: {e}")
+        return {"error": str(e)}
+
+@mcp.tool(description="""
+    List issues for a repository.
+    
+    Args:
+        repo (str): Repository name (format: owner/repo)
+        state (str, optional): Filter by state: 'open', 'closed', 'all'. Default: 'open'
+        labels (str, optional): Comma-separated list of label names to filter by
+        limit (int, optional): Maximum number of issues to return. Default: 30
+    
+    Returns:
+        dict: List of issues with title, author, labels, and metadata
+    """)
+def list_issues(
+    repo: str,
+    state: str = "open",
+    labels: Optional[str] = None,
+    limit: int = 30
+) -> Dict[str, Any]:
+    logger.info(f"🔍 Listing issues: repo={repo}, state={state}, labels={labels}")
+    
+    if not github_client:
+        return {"error": "GitHub client not initialized. Set GITHUB_TOKEN environment variable."}
+    
+    try:
+        repository = github_client.get_repo(repo)
+        
+        # Parse labels if provided
+        label_list = [l.strip() for l in labels.split(",")] if labels else []
+        
+        issues = repository.get_issues(state=state, labels=label_list)
+        
+        issue_list = []
+        for i, issue in enumerate(issues):
+            # Skip pull requests (GitHub API includes PRs in issues)
+            if issue.pull_request:
+                continue
+            if i >= limit:
+                break
+            
+            issue_list.append({
+                "number": issue.number,
+                "title": issue.title,
+                "state": issue.state,
+                "author": issue.user.login,
+                "url": issue.html_url,
+                "labels": [label.name for label in issue.labels],
+                "comments": issue.comments,
+                "created_at": issue.created_at.isoformat() if issue.created_at else None,
+                "updated_at": issue.updated_at.isoformat() if issue.updated_at else None,
+                "closed_at": issue.closed_at.isoformat() if issue.closed_at else None,
+            })
+        
+        logger.info(f"✅ Retrieved {len(issue_list)} issues")
+        return {
+            "issues": issue_list,
+            "count": len(issue_list),
+            "repository": repo
+        }
+    
+    except GithubException as e:
+        logger.error(f"❌ GitHub API error: {e}")
+        return {"error": f"GitHub API error: {e.data.get('message', str(e))}", "status_code": e.status}
+    except Exception as e:
+        logger.error(f"❌ Error listing issues: {e}")
+        return {"error": str(e)}
+
+# Health check endpoint
+async def health_check(request):
+    status = "healthy" if github_client else "degraded"
+    return JSONResponse({
+        "status": status,
+        "service": "GitHub MCP Server",
+        "github_connected": github_client is not None,
+        "timestamp": datetime.utcnow().isoformat()
+    })
+
+# Create Starlette app with health endpoint
+app = Starlette(
+    routes=[
+        Route('/health', health_check),
+        Route('/sse', mcp.sse_server_endpoint),
+    ],
+)
+
+if __name__ == "__main__":
+    host = os.getenv("MCP_HOST", "0.0.0.0")
+    port = int(os.getenv("MCP_PORT", "8080"))
+    reload = os.getenv("MCP_DEBUG", "false").lower() == "true"
+    
+    logger.info(f"🚀 Starting GitHub MCP Server on {host}:{port}")
+    logger.info(f"📝 Debug mode: {reload}")
+    logger.info(f"🔑 GitHub authentication: {'✅ Configured' if GITHUB_TOKEN else '❌ Not configured'}")
+    
+    uvicorn.run(
+        "server:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level=LOG_LEVEL.lower()
+    )

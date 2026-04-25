@@ -1,0 +1,324 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.38.33.27573",
+      "templateHash": "15425113599478311941"
+    }
+  },
+  "parameters": {
+    "mcpServerName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the MCP server (e.g., \"azure-pricing\", \"github\", \"azure-devops\")"
+      }
+    },
+    "projectName": {
+      "type": "string",
+      "metadata": {
+        "description": "Project name for resource naming"
+      }
+    },
+    "environment": {
+      "type": "string",
+      "metadata": {
+        "description": "Environment name (dev, test, prod)"
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region for deployment"
+      }
+    },
+    "tags": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Tags to apply to resources"
+      }
+    },
+    "containerAppsEnvironmentId": {
+      "type": "string",
+      "metadata": {
+        "description": "Container Apps Environment resource ID"
+      }
+    },
+    "acrLoginServer": {
+      "type": "string",
+      "metadata": {
+        "description": "Azure Container Registry login server"
+      }
+    },
+    "dockerImageName": {
+      "type": "string",
+      "metadata": {
+        "description": "Docker image name for the MCP server"
+      }
+    },
+    "dockerImageTag": {
+      "type": "string",
+      "defaultValue": "latest",
+      "metadata": {
+        "description": "Docker image tag (default: latest)"
+      }
+    },
+    "enableManagedIdentity": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Enable managed identity for the Container App"
+      }
+    },
+    "environmentVariables": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Environment variables for the MCP server"
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Secrets for the MCP server (stored securely)"
+      }
+    },
+    "cpuCores": {
+      "type": "string",
+      "defaultValue": "0.5",
+      "metadata": {
+        "description": "CPU cores allocated to the container (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)"
+      }
+    },
+    "memorySize": {
+      "type": "string",
+      "defaultValue": "1.0Gi",
+      "metadata": {
+        "description": "Memory allocated to the container (e.g., \"1.0Gi\")"
+      }
+    },
+    "minReplicas": {
+      "type": "int",
+      "defaultValue": 1,
+      "metadata": {
+        "description": "Minimum number of replicas"
+      }
+    },
+    "maxReplicas": {
+      "type": "int",
+      "defaultValue": 3,
+      "minValue": 1,
+      "maxValue": 10,
+      "metadata": {
+        "description": "Maximum number of replicas for auto-scaling"
+      }
+    },
+    "enableExternalIngress": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Enable external ingress (public HTTPS). Set to false for VNet-only access."
+      }
+    },
+    "targetPort": {
+      "type": "int",
+      "defaultValue": 8080,
+      "metadata": {
+        "description": "Target port for the container (default: 8080)"
+      }
+    },
+    "enableCors": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Enable CORS for cross-origin requests"
+      }
+    },
+    "corsAllowedOrigins": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Allowed CORS origins (empty = all origins)"
+      }
+    },
+    "applicationInsightsConnectionString": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Application Insights connection string for telemetry"
+      }
+    }
+  },
+  "variables": {
+    "containerAppName": "[format('mcp-{0}-{1}-{2}', parameters('mcpServerName'), parameters('projectName'), parameters('environment'))]",
+    "fullImageReference": "[format('{0}/{1}:{2}', parameters('acrLoginServer'), parameters('dockerImageName'), parameters('dockerImageTag'))]",
+    "corsPolicy": "[if(parameters('enableCors'), createObject('allowedOrigins', if(empty(parameters('corsAllowedOrigins')), createArray('*'), parameters('corsAllowedOrigins')), 'allowedMethods', createArray('GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'), 'allowedHeaders', createArray('*'), 'exposeHeaders', createArray(), 'maxAge', 3600, 'allowCredentials', false()), null())]",
+    "baseEnvironmentVariables": [
+      {
+        "name": "MCP_SERVER_NAME",
+        "value": "[parameters('mcpServerName')]"
+      },
+      {
+        "name": "MCP_HOST",
+        "value": "0.0.0.0"
+      },
+      {
+        "name": "MCP_PORT",
+        "value": "[string(parameters('targetPort'))]"
+      },
+      {
+        "name": "ENVIRONMENT",
+        "value": "[parameters('environment')]"
+      }
+    ],
+    "appInsightsEnvVars": "[if(not(empty(parameters('applicationInsightsConnectionString'))), createArray(createObject('name', 'APPLICATIONINSIGHTS_CONNECTION_STRING', 'secretRef', 'app-insights-connection-string')), createArray())]",
+    "allEnvironmentVariables": "[concat(variables('baseEnvironmentVariables'), parameters('environmentVariables'), variables('appInsightsEnvVars'))]",
+    "appInsightsSecrets": "[if(not(empty(parameters('applicationInsightsConnectionString'))), createArray(createObject('name', 'app-insights-connection-string', 'value', parameters('applicationInsightsConnectionString'))), createArray())]",
+    "allSecrets": "[concat(parameters('secrets'), variables('appInsightsSecrets'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('containerAppName')]",
+      "location": "[parameters('location')]",
+      "tags": "[parameters('tags')]",
+      "identity": "[if(parameters('enableManagedIdentity'), createObject('type', 'SystemAssigned'), null())]",
+      "properties": {
+        "managedEnvironmentId": "[parameters('containerAppsEnvironmentId')]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": "[parameters('enableExternalIngress')]",
+            "targetPort": "[parameters('targetPort')]",
+            "transport": "auto",
+            "allowInsecure": false,
+            "corsPolicy": "[if(parameters('enableCors'), variables('corsPolicy'), null())]",
+            "traffic": [
+              {
+                "latestRevision": true,
+                "weight": 100
+              }
+            ]
+          },
+          "secrets": "[variables('allSecrets')]",
+          "registries": [
+            {
+              "server": "[parameters('acrLoginServer')]",
+              "identity": "system"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "[parameters('mcpServerName')]",
+              "image": "[variables('fullImageReference')]",
+              "resources": {
+                "cpu": "[json(parameters('cpuCores'))]",
+                "memory": "[parameters('memorySize')]"
+              },
+              "env": "[variables('allEnvironmentVariables')]",
+              "probes": [
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "[parameters('targetPort')]",
+                    "scheme": "HTTP"
+                  },
+                  "initialDelaySeconds": 30,
+                  "periodSeconds": 10,
+                  "timeoutSeconds": 5,
+                  "failureThreshold": 3
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/health",
+                    "port": "[parameters('targetPort')]",
+                    "scheme": "HTTP"
+                  },
+                  "initialDelaySeconds": 10,
+                  "periodSeconds": 5,
+                  "timeoutSeconds": 3,
+                  "successThreshold": 1,
+                  "failureThreshold": 3
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicas')]",
+            "rules": [
+              {
+                "name": "http-scaling-rule",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "100"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "containerAppName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the deployed Container App"
+      },
+      "value": "[variables('containerAppName')]"
+    },
+    "fqdn": {
+      "type": "string",
+      "metadata": {
+        "description": "Fully qualified domain name (FQDN) of the Container App"
+      },
+      "value": "[if(parameters('enableExternalIngress'), reference(resourceId('Microsoft.App/containerApps', variables('containerAppName')), '2023-05-01').configuration.ingress.fqdn, '')]"
+    },
+    "mcpServerUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "MCP server endpoint URL (HTTPS)"
+      },
+      "value": "[if(parameters('enableExternalIngress'), format('https://{0}', reference(resourceId('Microsoft.App/containerApps', variables('containerAppName')), '2023-05-01').configuration.ingress.fqdn), '')]"
+    },
+    "managedIdentityPrincipalId": {
+      "type": "string",
+      "metadata": {
+        "description": "System-assigned managed identity principal ID"
+      },
+      "value": "[if(parameters('enableManagedIdentity'), reference(resourceId('Microsoft.App/containerApps', variables('containerAppName')), '2023-05-01', 'full').identity.principalId, '')]"
+    },
+    "managedIdentityTenantId": {
+      "type": "string",
+      "metadata": {
+        "description": "System-assigned managed identity tenant ID"
+      },
+      "value": "[if(parameters('enableManagedIdentity'), reference(resourceId('Microsoft.App/containerApps', variables('containerAppName')), '2023-05-01', 'full').identity.tenantId, '')]"
+    },
+    "resourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Resource ID of the Container App"
+      },
+      "value": "[resourceId('Microsoft.App/containerApps', variables('containerAppName'))]"
+    },
+    "healthEndpoint": {
+      "type": "string",
+      "metadata": {
+        "description": "MCP server health endpoint"
+      },
+      "value": "[if(parameters('enableExternalIngress'), format('https://{0}/health', reference(resourceId('Microsoft.App/containerApps', variables('containerAppName')), '2023-05-01').configuration.ingress.fqdn), '')]"
+    }
+  }
+}

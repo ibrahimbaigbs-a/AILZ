@@ -1,0 +1,18 @@
+# FastMCP - Model Context Protocol framework
+fastmcp>=0.2.0
+
+# GitHub API client
+PyGithub>=2.1.1
+
+# Web framework dependencies
+uvicorn[standard]>=0.24.0
+starlette>=0.32.0
+
+# HTTP requests
+requests>=2.31.0
+
+# Environment variables
+python-dotenv>=1.0.0
+
+# Logging
+python-json-logger>=2.0.7

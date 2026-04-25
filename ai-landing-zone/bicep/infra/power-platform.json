@@ -1,0 +1,103 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "deployToggles": {
+      "value": {
+        "virtualNetwork": true,
+        "secondaryVirtualNetwork": true,
+        "agentNsg": true,
+        "peNsg": true,
+        "powerPlatformEnterprisePolicy": true,
+        "acaEnvironmentNsg": false,
+        "apiManagement": false,
+        "apiManagementNsg": false,
+        "appConfig": false,
+        "appInsights": false,
+        "applicationGateway": false,
+        "applicationGatewayNsg": false,
+        "applicationGatewayPublicIp": false,
+        "bastionHost": false,
+        "bastionNsg": false,
+        "buildVm": false,
+        "containerApps": false,
+        "containerEnv": false,
+        "containerRegistry": false,
+        "cosmosDb": false,
+        "devopsBuildAgentsNsg": false,
+        "firewall": false,
+        "groundingWithBingSearch": false,
+        "fabricCapacity": false,
+        "botService": false,
+        "logicAppStandardPlan": false,
+        "jumpVm": false,
+        "jumpboxNsg": false,
+        "keyVault": false,
+        "logAnalytics": false,
+        "searchService": false,
+        "storageAccount": false,
+        "wafPolicy": false
+      }
+    },
+    "primaryVNetLocation": {
+      "value": "westus"
+    },
+    "secondaryVNetLocation": {
+      "value": "eastus"
+    },
+    "resourceIds": {
+      "value": {}
+    },
+    "flagPlatformLandingZone": {
+      "value": true
+    },
+    "namingConfiguration": {
+      "value": {
+        "global": {
+          "workload": "pp",
+          "environment": "dev",
+          "version": "v1",
+          "instance": "001",
+          "forceLowercase": true
+        },
+        "resources": {
+          "keyVault": {
+            "name": ""
+          },
+          "appConfiguration": {
+            "name": ""
+          },
+          "apiManagement": {
+            "name": ""
+          }
+        }
+      }
+    },
+    "softDeleteSuffixVersion": {
+      "value": "v1"
+    },
+    "tags": {
+      "value": {
+        "Environment": "Dev",
+        "Agent": "Power Platform",
+        "Owner": "POD 4",
+        "Workstream": "Copilot Studio",
+        "Version": "v1",
+        "Deployment": "Power Platform Dedicated"
+      }
+    },
+    "powerPlatformEnterprisePolicyDefinition": {
+      "value": {
+        "name": "pp-enterprise-policy-dev-001",
+        "location": null,
+        "tags": {
+          "Environment": "Dev",
+          "Purpose": "Power Platform Network Injection"
+        },
+        "identity": {
+          "type": "SystemAssigned"
+        }
+      }
+    }
+  }
+}

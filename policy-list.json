@@ -1,0 +1,38 @@
+[
+  {
+    "displayName": "Defender for Containers provisioning Azure Policy Addon for Kub",
+    "name": "Defender for Containers provisioning Azure Policy Addon for Kub",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/a8eff44f-8c92-45c3-a3fb-9880802d67a7",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  },
+  {
+    "displayName": "Defender for Containers provisioning Policy extension for Arc-e",
+    "name": "Defender for Containers provisioning Policy extension for Arc-e",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/0adc5395-9169-4b9b-8687-af838d69410a",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  },
+  {
+    "displayName": "Defender for Containers provisioning ARC k8s Enabled",
+    "name": "Defender for Containers provisioning ARC k8s Enabled",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/708b60a6-d253-4fe0-9114-4be4c00f012c",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  },
+  {
+    "displayName": "ASC OpenSourceRelationalDatabasesProtection (subscription: f340c5a8-b7b3-4c37-82eb-f17c472e72c4)",
+    "name": "OpenSourceRelationalDatabasesProtectionSecurityCenter",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policySetDefinitions/e77fc0b3-f7e9-4c58-bc13-cb753ed8e46e",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  },
+  {
+    "displayName": "ASC DataProtection (subscription: f340c5a8-b7b3-4c37-82eb-f17c472e72c4)",
+    "name": "DataProtectionSecurityCenter",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policySetDefinitions/9cb3cc7a-b39b-4b82-bc89-e5a5d9ff7b97",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  },
+  {
+    "displayName": "Defender for SQL Servers on Machines provisioning (subscription: f340c5a8-b7b3-4c37-82eb-f17c472e72c4)",
+    "name": "SqlVmAndArcSqlServersProtection",
+    "policyDefinitionId": "/providers/Microsoft.Authorization/policySetDefinitions/c1529623-9fc2-45bc-b84b-b14cd0b7484e",
+    "scope": "/subscriptions/f340c5a8-b7b3-4c37-82eb-f17c472e72c4"
+  }
+]

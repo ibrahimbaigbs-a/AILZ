@@ -1,0 +1,115 @@
+name: Test GitHub Self-Hosted Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner-labels:
+        description: 'Runner labels to target (comma-separated)'
+        required: false
+        default: 'self-hosted,linux,x64,ai-landing-zone'
+
+jobs:
+  test-runner:
+    name: Test Build VM Runner
+    runs-on: ${{ fromJSON(format('["{0}"]', join(fromJSON(format('[{0}]', inputs.runner-labels)), '","'))) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Verify runner environment
+        run: |
+          echo "🔍 GitHub Actions Runner Environment Verification"
+          echo "================================================"
+          echo ""
+          echo "Runner Information:"
+          echo "  Runner Name: $RUNNER_NAME"
+          echo "  Runner OS: $RUNNER_OS"
+          echo "  Runner Architecture: $RUNNER_ARCH"
+          echo "  Runner Workspace: $RUNNER_WORKSPACE"
+          echo "  Runner Temp: $RUNNER_TEMP"
+          echo ""
+          echo "System Information:"
+          echo "  Hostname: $(hostname)"
+          echo "  Kernel: $(uname -r)"
+          echo "  OS Release: $(cat /etc/os-release | grep PRETTY_NAME | cut -d= -f2 | tr -d '\"')"
+          echo "  CPU Cores: $(nproc)"
+          echo "  Memory: $(free -h | awk '/^Mem:/ {print $2}')"
+          echo "  Disk: $(df -h / | awk 'NR==2 {print $2}')"
+          echo ""
+          echo "Azure VM Metadata:"
+          METADATA=$(curl -s -H "Metadata:true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01" 2>/dev/null || echo "{}")
+          if [ "$METADATA" != "{}" ]; then
+            echo "  Azure Region: $(echo $METADATA | jq -r .compute.location)"
+            echo "  VM Size: $(echo $METADATA | jq -r .compute.vmSize)"
+            echo "  Resource Group: $(echo $METADATA | jq -r .compute.resourceGroupName)"
+            echo "  Subscription ID: $(echo $METADATA | jq -r .compute.subscriptionId)"
+          else
+            echo "  (Azure metadata not available - not running on Azure VM)"
+          fi
+          echo ""
+          
+      - name: Test Azure CLI availability
+        run: |
+          echo "🔍 Testing Azure CLI integration..."
+          echo ""
+          if command -v az &> /dev/null; then
+            echo "✅ Azure CLI installed"
+            az version
+            echo ""
+            echo "Testing Azure authentication (if available)..."
+            if az account show &> /dev/null; then
+              echo "✅ Azure authentication active"
+              az account show --query "{Subscription:name, TenantId:tenantId, User:user.name}" -o table
+            else
+              echo "ℹ️  Azure authentication not configured (expected for self-hosted runners)"
+            fi
+          else
+            echo "ℹ️  Azure CLI not installed (run: curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash)"
+          fi
+          echo ""
+          
+      - name: Test common build tools
+        run: |
+          echo "🔍 Testing common build tool availability..."
+          echo ""
+          
+          tools=("git" "curl" "wget" "jq" "docker" "python3" "node" "npm")
+          
+          for tool in "${tools[@]}"; do
+            if command -v "$tool" &> /dev/null; then
+              version=$("$tool" --version 2>&1 | head -1 || echo "installed")
+              echo "✅ $tool: $version"
+            else
+              echo "❌ $tool: not installed"
+            fi
+          done
+          echo ""
+          
+      - name: Test GitHub Actions runner status
+        run: |
+          echo "🔍 GitHub Actions Runner Service Status..."
+          echo ""
+          if [ -f "/opt/actions-runner/svc.sh" ]; then
+            sudo /opt/actions-runner/svc.sh status
+          else
+            echo "⚠️  Runner service script not found at /opt/actions-runner/svc.sh"
+          fi
+          echo ""
+          
+      - name: Performance test
+        run: |
+          echo "🔍 Running simple performance test..."
+          echo ""
+          
+          # CPU test
+          echo "CPU test (calculating primes)..."
+          time bash -c 'for i in {1..1000000}; do :; done'
+          echo ""
+          
+          # Disk I/O test
+          echo "Disk I/O test (writing 100MB)..."
+          time dd if=/dev/zero of=/tmp/test-file bs=1M count=100 2>&1 | grep copied
+          rm -f /tmp/test-file
+          echo ""
+          
+          echo "✅ Performance test complete"

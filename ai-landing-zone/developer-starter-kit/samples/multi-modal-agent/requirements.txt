@@ -1,0 +1,29 @@
+# Multi-Modal Agent Dependencies
+
+# Azure AI Foundry and Agent Framework
+azure-ai-projects>=1.0.0
+azure-identity>=1.15.0
+agent-framework-azure-ai>=0.1.0
+
+# Image Processing
+Pillow>=10.0.0
+
+# Environment Variables
+python-dotenv>=1.0.0
+
+# Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-cov>=4.1.0
+pytest-mock>=3.12.0
+
+# Type Hints
+typing-extensions>=4.8.0
+
+# Logging and Telemetry
+opentelemetry-api>=1.20.0
+opentelemetry-sdk>=1.20.0
+azure-monitor-opentelemetry>=1.0.0
+
+# Utilities
+aiofiles>=23.2.1

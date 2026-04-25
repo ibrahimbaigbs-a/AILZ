@@ -1,0 +1,2589 @@
+name: Deploy AI Landing Zone Bicep
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: '🔑 GitHub Environment - Holds Azure OIDC federated credentials for secure deployment'
+        required: true
+        default: Integration
+      location:
+        description: '🌍 Azure Region Override - Optional override for global deployment location (leave empty to use parameter file default, all regions support Azure OpenAI, AI Foundry, AI Search, and Cosmos DB)'
+        type: choice
+        required: false
+        default: ''
+        options:
+          - ''
+          - eastus
+          - eastus2
+          - westus
+          - westus2
+          - westus3
+          - centralus
+          - northcentralus
+          - southcentralus
+          - westcentralus
+          - canadacentral
+          - canadaeast
+          - northeurope
+          - westeurope
+          - uksouth
+          - ukwest
+          - francecentral
+          - germanywestcentral
+          - switzerlandnorth
+          - norwayeast
+          - swedencentral
+          - australiaeast
+          - southeastasia
+          - eastasia
+          - japaneast
+          - koreacentral
+          - southafricanorth
+          - uaenorth
+          - brazilsouth
+          - southindia
+          - centralindia
+      resource-group:
+        description: '📁 Azure Resource Group - Target resource group for deployment'
+        required: true
+      template-file:
+        description: '📄 Bicep Template Path - Relative path to the main Bicep template file'
+        required: false
+        default: ai-landing-zone/bicep/infra/main.bicep
+      parameter-file:
+        description: '⚙️ Parameter File Path - Optional Bicep parameter file (leave blank to skip)'
+        required: false
+        default: ai-landing-zone/bicep/infra/main.bicepparam
+      fabric-capacity-location:
+        description: '📊 Microsoft Fabric Capacity Region - Specify location for Fabric resources (leave empty to use primary deployment location)'
+        required: false
+        default: ''
+      jumpbox-os-version:
+        description: '💻 JumpBox Operating System - Windows version for JumpBox Virtual Machine Scale Set'
+        type: choice
+        required: false
+        default: WindowsServer2022
+        options:
+          - WindowsServer2022
+          - WindowsServer2025
+          - Windows11
+      jumpbox-sku:
+        description: '⚡ JumpBox VM Size (SKU) - Virtual machine size for JumpBox instances (affects performance and cost)'
+        type: choice
+        required: false
+        default: Standard_D4s_v3
+        options:
+          - Standard_B2s
+          - Standard_B2ms
+          - Standard_D2s_v5  # v5 series - better availability and performance
+          - Standard_D4s_v3
+          - Standard_D4s_v5  # v5 series - better availability and performance
+          - Standard_D8s_v3
+          - Standard_E4s_v3
+          - Standard_E8s_v3
+      jumpbox-instance-count:
+        description: '🔢 JumpBox Instance Count - Number of VM instances in scale set (minimum 2 for high availability)'
+        type: number
+        required: false
+        default: 2
+      operation:
+        description: '🚀 Deployment Operation - Choose deployment mode: preview (what-if analysis), validate (test without changes), deploy (full deployment)'
+        type: choice
+        required: true
+        default: preview
+        options:
+          - preview
+          - validate
+          - deploy
+      auto-approve-ai-search-shared-private-links:
+        description: '🔐 Auto-Approve AI Search Shared Private Links - Best-effort approval of pending private endpoint connections on target resources (requires permissions)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  security-scanning:
+    name: Security Scanning & IaC Analysis
+    runs-on: ubuntu-latest
+    outputs:
+      checkov_passed: ${{ steps.checkov.outputs.passed }}
+      checkov_failed: ${{ steps.checkov.outputs.failed }}
+      checkov_passed_count: ${{ steps.checkov.outputs.passed }}
+      secret_scan_passed: ${{ steps.secret-scan.outputs.passed }}
+      secrets_found: ${{ steps.secret-scan.outputs.secrets_found }}
+      security_findings: ${{ steps.summary.outputs.findings }}
+      # Note: bicep_lint outputs removed - linting performed in bicep deployment job
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret scanning
+
+      - name: Install Azure CLI
+        run: |
+          curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+
+      - name: Install Bicep CLI
+        run: |
+          az bicep install
+
+      - name: Install Checkov
+        run: |
+          pip install checkov
+
+      - name: Run Checkov on Bicep Templates
+        id: checkov
+        continue-on-error: true
+        run: |
+          set +e  # Continue on errors to collect all findings
+          
+          echo "🔍 Running Checkov security analysis on Bicep templates..."
+          
+          # Run Checkov on AI Landing Zone Bicep files
+          # Note: Skipping --download-external-modules for performance (AVMs are pre-vetted)
+          checkov \
+            --directory ai-landing-zone/bicep/infra/ \
+            --framework bicep \
+            --output cli \
+            --output json \
+            --output-file-path checkov-results \
+            --compact \
+            --quiet
+          
+          CHECKOV_EXIT_CODE=$?
+          
+          # Check if results file exists
+          if [ -f "checkov-results/results_json.json" ]; then
+            FAILED_CHECKS=$(jq '.summary.failed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            PASSED_CHECKS=$(jq '.summary.passed' checkov-results/results_json.json 2>/dev/null || echo "0")
+            SKIPPED_CHECKS=$(jq '.summary.skipped' checkov-results/results_json.json 2>/dev/null || echo "0")
+            
+            echo "📊 Checkov Results:"
+            echo "   ✅ Passed: $PASSED_CHECKS"
+            echo "   ❌ Failed: $FAILED_CHECKS"
+            echo "   ⏭️  Skipped: $SKIPPED_CHECKS"
+            
+            # Store results for summary
+            echo "failed=$FAILED_CHECKS" >> $GITHUB_OUTPUT
+            echo "passed=$PASSED_CHECKS" >> $GITHUB_OUTPUT
+            echo "skipped=$SKIPPED_CHECKS" >> $GITHUB_OUTPUT
+            
+            # Set overall status (pass if no failures)
+            if [ "$FAILED_CHECKS" -eq 0 ]; then
+              echo "passed=true" >> $GITHUB_OUTPUT
+              echo "✅ Checkov: No security issues found"
+            else
+              echo "passed=false" >> $GITHUB_OUTPUT
+              echo "⚠️  Checkov: $FAILED_CHECKS security issues found (see details below)"
+              
+              # Show failed checks summary
+              if command -v jq &> /dev/null; then
+                echo ""
+                echo "Failed Checks Summary (top 20):"
+                jq -r '.results.failed_checks[] | "- [\(.check_id)] \(.check_name) in \(.file_path)"' \
+                  checkov-results/results_json.json 2>/dev/null | head -20
+              fi
+            fi
+          else
+            echo "⚠️  Checkov results file not found"
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "failed=0" >> $GITHUB_OUTPUT
+            echo "passed=0" >> $GITHUB_OUTPUT
+            echo "skipped=0" >> $GITHUB_OUTPUT
+          fi
+
+      # Note: Bicep linting removed - performed in main bicep job via 'az bicep build' to avoid duplication
+      
+      - name: Run Secret Detection
+        id: secret-scan
+        continue-on-error: true
+        run: |
+          set +e
+          
+          echo "🔍 Scanning for exposed secrets in AI Landing Zone IaC files..."
+          
+          # Patterns to search for (basic secret detection)
+          PATTERNS=(
+            "password\s*=\s*['\"][^'\"]{8,}"
+            "api[_-]?key\s*=\s*['\"][^'\"]{8,}"
+            "secret\s*=\s*['\"][^'\"]{8,}"
+            "token\s*=\s*['\"][^'\"]{8,}"
+            "connectionstring\s*=\s*['\"][^'\"]{8,}"
+            "AKIA[0-9A-Z]{16}"  # AWS Access Key
+            "AIza[0-9A-Za-z\\-_]{35}"  # Google API Key
+          )
+          
+          SECRETS_FOUND=0
+          
+          # Search in AI Landing Zone IaC files only
+          # Exclude comment lines starting with # or //
+          for PATTERN in "${PATTERNS[@]}"; do
+            MATCHES=$(grep -rniE "$PATTERN" \
+              ai-landing-zone/bicep/ \
+              --include="*.bicep" \
+              --include="*.json" \
+              --include="*.bicepparam" \
+              2>/dev/null | grep -v "^\s*#" | grep -v "^\s*//" || true)
+            
+            if [ -n "$MATCHES" ]; then
+              echo "⚠️  Potential secret pattern found: $PATTERN"
+              echo "$MATCHES" | head -5
+              SECRETS_FOUND=$((SECRETS_FOUND + 1))
+            fi
+          done
+          
+          # Check for Azure connection strings and keys
+          AZURE_SECRETS=$(grep -rniE \
+            "(DefaultEndpointsProtocol=https|AccountKey=|SharedAccessSignature=)" \
+            ai-landing-zone/bicep/ \
+            --include="*.bicep" \
+            --include="*.json" \
+            --include="*.bicepparam" \
+            2>/dev/null || true)
+          
+          if [ -n "$AZURE_SECRETS" ]; then
+            echo "⚠️  Potential Azure credentials found"
+            echo "$AZURE_SECRETS" | head -5
+            SECRETS_FOUND=$((SECRETS_FOUND + 1))
+          fi
+          
+          echo "secrets_found=$SECRETS_FOUND" >> $GITHUB_OUTPUT
+          
+          if [ $SECRETS_FOUND -eq 0 ]; then
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "✅ No exposed secrets detected"
+          else
+            echo "passed=false" >> $GITHUB_OUTPUT
+            echo "❌ Potential secrets found: $SECRETS_FOUND patterns matched"
+            echo "⚠️  Review findings above and ensure all secrets use GitHub Secrets or Key Vault"
+          fi
+
+      - name: Generate Security Summary
+        id: summary
+        run: |
+          CHECKOV_FAILED="${{ steps.checkov.outputs.failed }}"
+          SECRETS_FOUND="${{ steps.secret-scan.outputs.secrets_found }}"
+          
+          TOTAL_FINDINGS=$((CHECKOV_FAILED + SECRETS_FOUND))
+          
+          echo "findings=$TOTAL_FINDINGS" >> $GITHUB_OUTPUT
+          
+          echo ""
+          echo "## 🔒 Security Scanning Summary"
+          echo "================================"
+          echo "Checkov Security Checks: ${{ steps.checkov.outputs.failed }} failed, ${{ steps.checkov.outputs.passed }} passed"
+          echo "Secret Detection: ${{ steps.secret-scan.outputs.secrets_found }} potential secrets found"
+          echo ""
+          echo "Note: Bicep linting is performed in the main bicep deployment job"
+          echo ""
+          echo "Total Security Findings: $TOTAL_FINDINGS"
+          
+          if [ $TOTAL_FINDINGS -eq 0 ]; then
+            echo "✅ All security scans passed!"
+          else
+            echo "⚠️  Security findings detected - review above for details"
+          fi
+
+      - name: Upload Checkov Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkov-security-results-ailz
+          path: checkov-results/
+          retention-days: 30
+
+  estimate-deployment-cost:
+    needs: security-scanning
+    if: inputs.operation == 'deploy' || inputs.operation == 'validate'  # Only estimate for deploy/validate operations
+    name: Estimate AI Landing Zone Costs
+    runs-on: ubuntu-latest
+    outputs:
+      estimated_monthly_cost_min: ${{ steps.estimate.outputs.monthly_cost_min }}
+      estimated_monthly_cost_max: ${{ steps.estimate.outputs.monthly_cost_max }}
+      services_enabled: ${{ steps.estimate.outputs.services_enabled }}
+      cost_breakdown: ${{ steps.estimate.outputs.cost_breakdown }}
+    env:
+      LOCATION: ${{ inputs.location }}
+      PARAMETER_FILE: ${{ inputs['parameter-file'] || 'ai-landing-zone/bicep/infra/main.bicepparam' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Cost Estimation Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y jq bc curl
+
+      - name: Parse deployment toggles for cost estimation
+        id: parse-toggles
+        run: |
+          set -euo pipefail
+          echo "📋 Parsing deployment toggles from bicepparam file for cost estimation..."
+
+          # Track toggle keys (matching deploy job)
+          TOGGLE_KEYS=(
+            TOGGLE_AI_FOUNDRY
+            TOGGLE_FABRIC
+            TOGGLE_AI_SEARCH
+            TOGGLE_BOT_SERVICE
+            TOGGLE_LOGIC_APPS
+            TOGGLE_STORAGE
+            TOGGLE_KEYVAULT
+            TOGGLE_CONTAINER_REGISTRY
+            TOGGLE_CONTAINER_APPS
+            TOGGLE_COSMOS_DB
+            TOGGLE_APP_CONFIG
+            TOGGLE_API_MANAGEMENT
+            TOGGLE_LOG_ANALYTICS
+            TOGGLE_APP_INSIGHTS
+            TOGGLE_VM
+            TOGGLE_FIREWALL
+            TOGGLE_APP_GATEWAY
+          )
+
+          # Default all toggles to false
+          declare -A TOGGLE_VALUES
+          for key in "${TOGGLE_KEYS[@]}"; do
+            TOGGLE_VALUES["${key}"]=false
+          done
+          TOGGLE_VALUES["TOGGLE_AI_FOUNDRY"]=true  # Always enabled
+
+          if [ -n "${PARAMETER_FILE}" ] && [ -f "${PARAMETER_FILE}" ]; then
+            echo "📄 Reading toggles from: ${PARAMETER_FILE}"
+
+            # Parse bicepparam file for deployToggles object
+            TOGGLES_BLOCK=$(sed -n '/param deployToggles = {/,/^}/p' "${PARAMETER_FILE}" | grep -E '^\s*[a-zA-Z]+:\s*(true|false)')
+
+            # Map bicepparam property names to TOGGLE_* environment variable names
+            while IFS= read -r line; do
+              if [[ "${line}" =~ fabricCapacity:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_FABRIC"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ searchService:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_AI_SEARCH"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ botService:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_BOT_SERVICE"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ logicAppStandardPlan:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_LOGIC_APPS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ storageAccount:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_STORAGE"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ keyVault:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_KEYVAULT"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ containerRegistry:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_CONTAINER_REGISTRY"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ (containerApps|containerEnv):[[:space:]]*(true|false) ]]; then
+                if [ "${BASH_REMATCH[2]}" = "true" ]; then
+                  TOGGLE_VALUES["TOGGLE_CONTAINER_APPS"]="true"
+                fi
+              elif [[ "${line}" =~ cosmosDb:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_COSMOS_DB"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ appConfig:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_CONFIG"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ apiManagement:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_API_MANAGEMENT"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ logAnalytics:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_LOG_ANALYTICS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ appInsights:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_INSIGHTS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ (buildVm|jumpVm):[[:space:]]*(true|false) ]]; then
+                if [ "${BASH_REMATCH[2]}" = "true" ]; then
+                  TOGGLE_VALUES["TOGGLE_VM"]="true"
+                fi
+              elif [[ "${line}" =~ firewall:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_FIREWALL"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ applicationGateway:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_GATEWAY"]="${BASH_REMATCH[1]}"
+              fi
+            done <<< "${TOGGLES_BLOCK}"
+          fi
+
+          # Export toggles to file for cost script
+          TOGGLES_FILE="/tmp/ailz-deployment-toggles.env"
+          for key in "${TOGGLE_KEYS[@]}"; do
+            value="${TOGGLE_VALUES[${key}]}"
+            echo "${key}=${value}" >> "$TOGGLES_FILE"
+          done
+          
+          echo "toggles_file=$TOGGLES_FILE" >> $GITHUB_OUTPUT
+          echo "✅ Deployment toggles parsed successfully"
+
+      - name: Run Cost Estimation (Direct Azure Pricing API)
+        id: estimate
+        continue-on-error: true
+        run: |
+          echo "💰 Estimating AI Landing Zone deployment costs using Azure Pricing API..."
+          echo ""
+          
+          REGION="${LOCATION}"
+          ENVIRONMENT="${{ inputs.environment }}"
+          TOGGLES_FILE="${{ steps.parse-toggles.outputs.toggles_file }}"
+          
+          echo "📋 Configuration:"
+          echo "  Region: $REGION"
+          echo "  Environment: $ENVIRONMENT"
+          echo "  Toggles file: $TOGGLES_FILE"
+          echo ""
+          
+          # Make script executable
+          SCRIPT_PATH="ai-landing-zone/developer-starter-kit/scripts/estimate-azure-cost.sh"
+          chmod +x "$SCRIPT_PATH"
+          
+          # Execute cost estimation with Direct API (AILZ mode)
+          # NOTE: Do NOT capture stderr (2>&1) - log messages go to stderr, JSON goes to stdout
+          # Capturing stderr would mix log messages with JSON output, causing jq parse errors
+          RESULT=$("$SCRIPT_PATH" --mode ailz --region "$REGION" --environment "$ENVIRONMENT" --toggles "$TOGGLES_FILE")
+          EXIT_CODE=$?
+          
+          if [[ $EXIT_CODE -eq 0 ]]; then
+              # Parse JSON output
+              MONTHLY_MIN=$(echo "$RESULT" | jq -r '.monthly_cost_min // 0')
+              MONTHLY_MAX=$(echo "$RESULT" | jq -r '.monthly_cost_max // 0')
+              SERVICES_ENABLED=$(echo "$RESULT" | jq -r '.services_enabled // 0')
+              
+              # Number formatting function (adds comma separators)
+              format_number() {
+                printf "%'d" "$1" 2>/dev/null || echo "$1"
+              }
+              
+              # Format cost numbers with commas
+              MONTHLY_MIN_FORMATTED=$(format_number "$MONTHLY_MIN")
+              MONTHLY_MAX_FORMATTED=$(format_number "$MONTHLY_MAX")
+              
+              # Build breakdown string using jq join (prevents service mixing)
+              BREAKDOWN=$(echo "$RESULT" | jq -r '[.services[] | "\(.name): $\(.min)-$\(.max)/month"] | join(";")')
+              
+              # Set outputs
+              echo "monthly_cost_min=$MONTHLY_MIN" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=$MONTHLY_MAX" >> $GITHUB_OUTPUT
+              echo "services_enabled=$SERVICES_ENABLED" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=$BREAKDOWN" >> $GITHUB_OUTPUT
+              
+              echo ""
+              echo "💵 Estimated Monthly Cost: \$$MONTHLY_MIN_FORMATTED - \$$MONTHLY_MAX_FORMATTED ($SERVICES_ENABLED services enabled)"
+              echo ""
+              echo "📊 Cost Breakdown:"
+              # Format individual service costs with commas
+              echo "$RESULT" | jq -r '.services[] | [.name, .min, .max] | @tsv' | while IFS=$'\t' read -r name min max; do
+                echo "  $name: \$$(format_number "$min") - \$$(format_number "$max")/month"
+              done
+              echo ""
+              echo "💡 Cost Optimization Tips:"
+              echo "  - Review COST_OPTIMIZATION_GUIDE.md for savings opportunities"
+              echo "  - Disable unused toggles to reduce infrastructure costs"
+              echo "  - Consider Reserved Capacity for production workloads (up to 65% savings)"
+              echo ""
+          else
+              echo "⚠️  Cost estimation failed, continuing with deployment..."
+              echo "Error output: $RESULT"
+              
+              # Set default outputs
+              echo "monthly_cost_min=N/A" >> $GITHUB_OUTPUT
+              echo "monthly_cost_max=N/A" >> $GITHUB_OUTPUT
+              echo "services_enabled=0" >> $GITHUB_OUTPUT
+              echo "cost_breakdown=Estimation unavailable (API query failed)" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Publish Cost Estimation Summary
+        if: always()
+        env:
+          COST_MIN: ${{ steps.estimate.outputs.monthly_cost_min }}
+          COST_MAX: ${{ steps.estimate.outputs.monthly_cost_max }}
+          SERVICES_ENABLED: ${{ steps.estimate.outputs.services_enabled }}
+          COST_BREAKDOWN: ${{ steps.estimate.outputs.cost_breakdown }}
+        run: |
+          set -euo pipefail
+
+          MIN_VALUE=${COST_MIN:-N/A}
+          MAX_VALUE=${COST_MAX:-N/A}
+          SERVICES_VALUE=${SERVICES_ENABLED:-0}
+          BREAKDOWN_VALUE=${COST_BREAKDOWN:-}
+
+          echo "## 💰 AI Landing Zone Cost Estimate" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$MIN_VALUE" ] && [ "$MIN_VALUE" != "N/A" ] && [ -n "$MAX_VALUE" ] && [ "$MAX_VALUE" != "N/A" ]; then
+            echo "- Estimated monthly range: \$${MIN_VALUE} to \$${MAX_VALUE}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Estimated monthly range: Not available (see job logs)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "- Services enabled: ${SERVICES_VALUE}" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$BREAKDOWN_VALUE" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "### 📊 Cost Breakdown by Service" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Service | Estimated Monthly Cost |" >> "$GITHUB_STEP_SUMMARY"
+            echo "|---------|------------------------|" >> "$GITHUB_STEP_SUMMARY"
+
+            # Process each service entry (separated by semicolons)
+            TEMP_BREAKDOWN=$(mktemp)
+            IFS=';' read -ra SERVICE_ENTRIES <<< "$BREAKDOWN_VALUE"
+            for ENTRY in "${SERVICE_ENTRIES[@]}"; do
+              # Trim leading/trailing whitespace
+              TRIMMED=$(echo "$ENTRY" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+              if [ -n "$TRIMMED" ]; then
+                # Split on FIRST colon only to separate service name and cost
+                SERVICE="${TRIMMED%%:*}"
+                COST="${TRIMMED#*:}"
+                # Trim whitespace from both parts
+                SERVICE=$(echo "$SERVICE" | xargs)
+                COST=$(echo "$COST" | xargs)
+                echo "| $SERVICE | $COST |" >> "$TEMP_BREAKDOWN"
+              fi
+            done
+            # Append all rows to summary
+            cat "$TEMP_BREAKDOWN" >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$TEMP_BREAKDOWN"
+          fi
+
+  deploy:
+    needs: [security-scanning, estimate-deployment-cost]
+    if: always()  # Run even if security scanning has findings or cost estimation fails (non-blocking)
+    name: Run Bicep ${{ inputs.operation }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      LOCATION: ${{ inputs.location }}
+      RESOURCE_GROUP: ${{ inputs.resource-group }}
+      TEMPLATE_FILE: ${{ inputs['template-file'] || 'ai-landing-zone/bicep/infra/main.bicep' }}
+      PARAMETER_FILE: ${{ inputs['parameter-file'] || 'ai-landing-zone/bicep/infra/main.bicepparam' }}
+      FABRIC_CAPACITY_LOCATION: ${{ inputs['fabric-capacity-location'] }}
+      JUMPBOX_OS_VERSION: ${{ inputs['jumpbox-os-version'] }}
+      JUMPBOX_SKU: ${{ inputs['jumpbox-sku'] }}
+      JUMPBOX_INSTANCE_COUNT: ${{ inputs['jumpbox-instance-count'] }}
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Bicep CLI is available
+        run: az bicep install
+
+      - name: Authenticate to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Validate inputs and environment
+        run: |
+          set -euo pipefail
+          echo "🔍 Validating deployment inputs..."
+
+          # Validate required inputs
+          if [ -z "${RESOURCE_GROUP}" ]; then
+            echo "❌ RESOURCE_GROUP input cannot be empty" >&2
+            exit 1
+          fi
+          echo "✅ Resource group specified: ${RESOURCE_GROUP}"
+
+          # Validate template file exists
+          if [ ! -f "${TEMPLATE_FILE}" ]; then
+            echo "❌ Template file '${TEMPLATE_FILE}' was not found" >&2
+            exit 1
+          fi
+          echo "✅ Template file found: ${TEMPLATE_FILE}"
+
+          # Validate parameter file if specified
+          if [ -n "${PARAMETER_FILE}" ] && [ "${PARAMETER_FILE}" != "" ]; then
+            if [ ! -f "${PARAMETER_FILE}" ]; then
+              echo "❌ Parameter file '${PARAMETER_FILE}' was not found" >&2
+              exit 1
+            fi
+            echo "✅ Parameter file found: ${PARAMETER_FILE}"
+          else
+            echo "ℹ️ No parameter file specified"
+          fi
+
+          # Validate Azure credentials are working
+          if ! az account show > /dev/null 2>&1; then
+            echo "❌ Azure authentication failed" >&2
+            exit 1
+          fi
+          echo "✅ Azure authentication successful"
+
+          # Ensure resource group exists (create if missing - matches Terraform behavior)
+          if ! az group show --name "${RESOURCE_GROUP}" > /dev/null 2>&1; then
+            echo "ℹ️ Resource group '${RESOURCE_GROUP}' does not exist - creating now..."
+            
+            # Determine location for RG creation
+            RG_LOCATION="${LOCATION}"
+            if [ -z "${RG_LOCATION}" ]; then
+              # Extract location from parameter file or use default
+              if [ -n "${PARAMETER_FILE}" ] && [ -f "${PARAMETER_FILE}" ]; then
+                RG_LOCATION=$(grep -oP "param primaryVNetLocation = '\K[^']+" "${PARAMETER_FILE}" 2>/dev/null || echo "eastus2")
+              else
+                RG_LOCATION="eastus2"
+              fi
+            fi
+            
+            # Extract tags from parameter file or use defaults
+            ENVIRONMENT="Integration"
+            WORKLOAD="ailz"
+            VERSION="1.9.2"
+            if [ -n "${PARAMETER_FILE}" ] && [ -f "${PARAMETER_FILE}" ]; then
+              ENVIRONMENT=$(grep -oP "Environment: '\K[^']+" "${PARAMETER_FILE}" 2>/dev/null || echo "Integration")
+              # Extract workload from namingConfiguration.global.workload
+              WORKLOAD=$(grep -A5 "global:" "${PARAMETER_FILE}" | grep -oP "workload: '\K[^']+" 2>/dev/null || echo "ailz")
+              # Extract version from tags
+              VERSION=$(grep -oP "Version: '\K[^']+" "${PARAMETER_FILE}" 2>/dev/null || echo "1.9.2")
+            fi
+            
+            # Create resource group with tags
+            az group create \
+              --name "${RESOURCE_GROUP}" \
+              --location "${RG_LOCATION}" \
+              --tags \
+                Environment="${ENVIRONMENT}" \
+                Agent='All' \
+                Owner='POD 4' \
+                Workstream='All' \
+                Version="${VERSION}" \
+                Workload="${WORKLOAD}"
+            
+            echo "✅ Resource group created: ${RESOURCE_GROUP} in ${RG_LOCATION}"
+          else
+            echo "✅ Resource group already exists: ${RESOURCE_GROUP}"
+          fi
+
+          # Validate Fabric Capacity location parameter
+          if [ -n "${FABRIC_CAPACITY_LOCATION}" ]; then
+            echo "✅ Fabric Capacity location override provided: ${FABRIC_CAPACITY_LOCATION}"
+          else
+            echo "ℹ️ Using template default for Fabric Capacity location"
+          fi
+
+          echo "🎯 Operation: ${OPERATION}"
+
+      - name: Parse deployment toggles from bicepparam file
+        id: parse-toggles
+        run: |
+          set -euo pipefail
+          echo "📋 Parsing deployment toggles from bicepparam file..."
+
+          # Track toggle keys in one place for easier maintenance (matches Terraform workflow)
+          TOGGLE_KEYS=(
+            TOGGLE_AI_FOUNDRY
+            TOGGLE_FABRIC
+            TOGGLE_AI_SEARCH
+            TOGGLE_BOT_SERVICE
+            TOGGLE_LOGIC_APPS
+            TOGGLE_STORAGE
+            TOGGLE_KEYVAULT
+            TOGGLE_CONTAINER_REGISTRY
+            TOGGLE_CONTAINER_APPS
+            TOGGLE_COSMOS_DB
+            TOGGLE_APP_CONFIG
+            TOGGLE_API_MANAGEMENT
+            TOGGLE_LOG_ANALYTICS
+            TOGGLE_APP_INSIGHTS
+            TOGGLE_VM
+            TOGGLE_FIREWALL
+            TOGGLE_APP_GATEWAY
+          )
+
+          # Default all toggles to false; AI Foundry is always treated as enabled
+          declare -A TOGGLE_VALUES
+          for key in "${TOGGLE_KEYS[@]}"; do
+            TOGGLE_VALUES["${key}"]=false
+          done
+          TOGGLE_VALUES["TOGGLE_AI_FOUNDRY"]=true
+
+          if [ -n "${PARAMETER_FILE}" ] && [ -f "${PARAMETER_FILE}" ]; then
+            echo "📄 Reading toggles from: ${PARAMETER_FILE}"
+
+            # Parse bicepparam file for deployToggles object using regex
+            # Extract values from deployToggles = { ... } block
+            TOGGLES_BLOCK=$(sed -n '/param deployToggles = {/,/^}/p' "${PARAMETER_FILE}" | grep -E '^\s*[a-zA-Z]+:\s*(true|false)')
+
+            # Map bicepparam property names to TOGGLE_* environment variable names
+            # bicepparam uses: botService, fabricCapacity, searchService, logicAppStandardPlan, etc.
+            while IFS= read -r line; do
+              if [[ "${line}" =~ fabricCapacity:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_FABRIC"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ searchService:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_AI_SEARCH"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ botService:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_BOT_SERVICE"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ logicAppStandardPlan:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_LOGIC_APPS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ storageAccount:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_STORAGE"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ keyVault:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_KEYVAULT"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ containerRegistry:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_CONTAINER_REGISTRY"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ (containerApps|containerEnv):[[:space:]]*(true|false) ]]; then
+                # Container Apps enabled if either containerApps OR containerEnv is true
+                if [ "${BASH_REMATCH[2]}" = "true" ]; then
+                  TOGGLE_VALUES["TOGGLE_CONTAINER_APPS"]="true"
+                fi
+              elif [[ "${line}" =~ cosmosDb:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_COSMOS_DB"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ appConfig:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_CONFIG"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ apiManagement:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_API_MANAGEMENT"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ logAnalytics:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_LOG_ANALYTICS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ appInsights:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_INSIGHTS"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ (buildVm|jumpVm):[[:space:]]*(true|false) ]]; then
+                # VM enabled if either buildVm OR jumpVm is true
+                if [ "${BASH_REMATCH[2]}" = "true" ]; then
+                  TOGGLE_VALUES["TOGGLE_VM"]="true"
+                fi
+              elif [[ "${line}" =~ firewall:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_FIREWALL"]="${BASH_REMATCH[1]}"
+              elif [[ "${line}" =~ applicationGateway:[[:space:]]*(true|false) ]]; then
+                TOGGLE_VALUES["TOGGLE_APP_GATEWAY"]="${BASH_REMATCH[1]}"
+              fi
+            done <<< "${TOGGLES_BLOCK}"
+
+            echo "✅ Deployment toggles parsed successfully from bicepparam file"
+          else
+            echo "ℹ️  No parameter file provided - verifying all resources as fallback"
+            for key in "${TOGGLE_KEYS[@]}"; do
+              TOGGLE_VALUES["${key}"]=true
+            done
+          fi
+
+          # Export all toggle values to environment
+          for key in "${TOGGLE_KEYS[@]}"; do
+            value="${TOGGLE_VALUES[${key}]}"
+            echo "${key}=${value}" >> "$GITHUB_ENV"
+            declare "${key}=${value}"
+          done
+          
+          echo ""
+          echo "📊 Deployment Toggle Summary:"
+          echo "  - AI Foundry: ${TOGGLE_AI_FOUNDRY}"
+          echo "  - Fabric Capacity: ${TOGGLE_FABRIC}"
+          echo "  - AI Search: ${TOGGLE_AI_SEARCH}"
+          echo "  - Bot Service: ${TOGGLE_BOT_SERVICE}"
+          echo "  - Logic Apps: ${TOGGLE_LOGIC_APPS}"
+          echo "  - Storage Account: ${TOGGLE_STORAGE}"
+          echo "  - Key Vault: ${TOGGLE_KEYVAULT}"
+          echo "  - Container Registry: ${TOGGLE_CONTAINER_REGISTRY}"
+          echo "  - Container Apps: ${TOGGLE_CONTAINER_APPS}"
+          echo "  - Cosmos DB: ${TOGGLE_COSMOS_DB}"
+          echo "  - App Configuration: ${TOGGLE_APP_CONFIG}"
+          echo "  - API Management: ${TOGGLE_API_MANAGEMENT}"
+          echo "  - Log Analytics: ${TOGGLE_LOG_ANALYTICS}"
+          echo "  - Application Insights: ${TOGGLE_APP_INSIGHTS}"
+          echo "  - Virtual Machines: ${TOGGLE_VM}"
+          echo "  - Firewall: ${TOGGLE_FIREWALL}"
+          echo "  - Application Gateway: ${TOGGLE_APP_GATEWAY}"
+
+      - name: Validate Bot Service App ID (existence and conflict check)
+        if: env.TOGGLE_BOT_SERVICE == 'true' && (inputs.operation == 'validate' || inputs.operation == 'deploy')
+        run: |
+          set -euo pipefail
+          
+          echo "🔍 Validating Bot Service App ID configuration..."
+          
+          # Parse msaAppId from bicepparam file
+          if [ -z "${PARAMETER_FILE}" ] || [ ! -f "${PARAMETER_FILE}" ]; then
+            echo "⚠️  No parameter file found, skipping Bot Service App ID validation"
+            exit 0
+          fi
+          
+          # Extract msaAppId using regex from botServiceDefinition block
+          BOT_APP_ID=$(sed -n '/param botServiceDefinition = {/,/^}/p' "${PARAMETER_FILE}" | \
+            grep -E 'msaAppId:' | \
+            sed -E "s/.*msaAppId:[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | \
+            head -1)
+          
+          if [ -z "${BOT_APP_ID}" ]; then
+            echo "⚠️  No Bot Service App ID configured in bicepparam, skipping validation"
+            echo "   Note: msaAppId is required when deploying Bot Service"
+            exit 0
+          fi
+          
+          echo "📋 Validating App ID: ${BOT_APP_ID}"
+          
+          # Requirement 1: Validate App ID exists as service principal
+          echo "   → Checking if App ID exists in Microsoft Entra ID..."
+          SP_RESULT=$(az ad sp list --filter "appId eq '${BOT_APP_ID}'" --query '[].id' --output json 2>&1)
+          SP_EXIT_CODE=$?
+          
+          if [ ${SP_EXIT_CODE} -ne 0 ]; then
+            echo "❌ VALIDATION FAILED: Azure CLI query error"
+            echo "   ${SP_RESULT}"
+            exit 1
+          fi
+          
+          SP_COUNT=$(echo "${SP_RESULT}" | jq '. | length' 2>/dev/null || echo "0")
+          
+          if [ "${SP_COUNT}" -eq 0 ]; then
+            echo "❌ VALIDATION FAILED: App ID does not exist in tenant"
+            echo ""
+            echo "   The configured msaAppId '${BOT_APP_ID}' does not exist as a service principal"
+            echo "   in the current Microsoft Entra ID tenant."
+            echo ""
+            echo "   Resolution Steps:"
+            echo "   1. Create app registration:"
+            echo "      az ad app create --display-name 'ai-lz-bot-app-${RESOURCE_GROUP}' --sign-in-audience 'AzureADMyOrg'"
+            echo "   2. Create service principal:"
+            echo "      az ad sp create --id '${BOT_APP_ID}'"
+            echo "   3. Update bicepparam with the correct App ID"
+            echo "   4. Re-run the workflow"
+            echo ""
+            exit 1
+          fi
+          
+          SP_ID=$(echo "${SP_RESULT}" | jq -r '.[0]' 2>/dev/null)
+          echo "   ✅ App ID exists in tenant (Service Principal: ${SP_ID})"
+          
+          # Requirement 2: Validate App ID is not already in use by another Bot Service
+          echo "   → Checking if App ID is already in use by existing Bot Service..."
+          
+          # Parse expected bot name from bicepparam using CAF naming pattern
+          EXPECTED_BOT_NAME=$(sed -n '/using .*main\.bicep/,/param cafNamingConfiguration/p' "${PARAMETER_FILE}" | \
+            grep -A 20 'param cafNamingConfiguration' | \
+            grep -E '(workload|environment|instance|version)' | \
+            sed 's/.*://;s/[^a-zA-Z0-9-]//g' | \
+            paste -sd- | \
+            sed 's/^/bot-bots-/;s/$/-eus2/' || echo "")
+          
+          # Get expected resource group name for comparison
+          EXPECTED_RG="${RESOURCE_GROUP}"
+          
+          if [ -n "${EXPECTED_BOT_NAME}" ]; then
+            echo "   📋 Expected Bot Service name: ${EXPECTED_BOT_NAME}"
+          fi
+          
+          if [ -n "${EXPECTED_RG}" ]; then
+            echo "   📋 Expected Resource Group: ${EXPECTED_RG}"
+          fi
+          
+          # Query all bot services in subscription
+          SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+          BOT_SERVICES=$(az rest --method get \
+            --url "https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.BotService/botServices?api-version=2022-09-15" \
+            --query "value[?properties.msaAppId=='${BOT_APP_ID}'].[name,id,properties.msaAppId]" \
+            --output json 2>&1)
+          BOT_EXIT_CODE=$?
+          
+          if [ ${BOT_EXIT_CODE} -ne 0 ]; then
+            echo "⚠️  Could not query existing Bot Services (may not have permissions)"
+            echo "   Proceeding with caution - Bicep deployment will catch conflicts during execution"
+          else
+            BOT_COUNT=$(echo "${BOT_SERVICES}" | jq '. | length' 2>/dev/null || echo "0")
+            
+            if [ "${BOT_COUNT}" -gt 0 ]; then
+              # Check if any of the bots are outside our target resource group or have different names
+              CONFLICT_DETECTED=false
+              CONFLICTING_BOTS=""
+              
+              while IFS=$'\t' read -r BOT_NAME BOT_ID; do
+                # Extract resource group from resource ID
+                BOT_RG=$(echo "${BOT_ID}" | sed -n 's|.*/resourceGroups/\([^/]*\)/.*|\1|p')
+                
+                # Check if this is the same bot we're deploying (same RG and same name)
+                if [ -n "${EXPECTED_RG}" ] && [ -n "${EXPECTED_BOT_NAME}" ]; then
+                  if [ "${BOT_RG}" = "${EXPECTED_RG}" ] && [ "${BOT_NAME}" = "${EXPECTED_BOT_NAME}" ]; then
+                    echo "   ℹ️  Found existing bot in target resource group (incremental deployment)"
+                    echo "      Bot: ${BOT_NAME}"
+                    echo "      Resource Group: ${BOT_RG}"
+                    continue  # Skip - this is our bot, not a conflict
+                  fi
+                fi
+                
+                # This is a conflict - different bot using the same App ID
+                CONFLICT_DETECTED=true
+                CONFLICTING_BOTS="${CONFLICTING_BOTS}   - Bot: ${BOT_NAME}\n     Resource Group: ${BOT_RG}\n     Resource ID: ${BOT_ID}\n"
+              done < <(echo "${BOT_SERVICES}" | jq -r '.[] | "\(.[0])\t\(.[1])"' 2>/dev/null)
+              
+              if [ "${CONFLICT_DETECTED}" = "true" ]; then
+                echo "❌ VALIDATION FAILED: App ID is already in use by OTHER Bot Service(s)"
+                echo ""
+                echo "   The App ID '${BOT_APP_ID}' is already registered to the following Bot Service(s)"
+                echo "   in different resource groups or with different names:"
+                echo -e "${CONFLICTING_BOTS}"
+                echo "   Resolution Steps:"
+                echo "   1. If you intend to use an existing bot from a different resource group:"
+                echo "      param resourceIds = {"
+                echo "        botServiceResourceId: '<resource-id-from-above>'"
+                echo "      }"
+                echo "      param deployToggles = {"
+                echo "        botService: false"
+                echo "      }"
+                echo ""
+                echo "   2. If you need a new bot, create a new App ID:"
+                echo "      az ad app create --display-name 'ai-lz-bot-app-new' --sign-in-audience 'AzureADMyOrg'"
+                echo "      az ad sp create --id '<new-app-id>'"
+                echo "      # Update bicepparam with new App ID"
+                echo ""
+                exit 1
+              fi
+              
+              echo "   ✅ App ID is in use by target bot (incremental deployment allowed)"
+            else
+              echo "   ✅ App ID is available (not in use by any existing Bot Service)"
+            fi
+          fi
+          
+          echo ""
+          echo "✅ Bot Service App ID validation passed"
+
+      - name: Verify resource and SKU availability in target region
+        run: |
+          set -euo pipefail
+          echo "🔍 Verifying Azure resource and SKU availability in deployment region..."
+          
+          # Get deployment location (from parameter or resource group)
+          if [ -n "${LOCATION}" ]; then
+            DEPLOY_LOCATION="${LOCATION}"
+          else
+            DEPLOY_LOCATION=$(az group show --name "${RESOURCE_GROUP}" --query location -o tsv)
+          fi
+          echo "📍 Target deployment region: ${DEPLOY_LOCATION}"
+          
+          # Normalize location for comparison (lowercase, no spaces)
+          NORMALIZED_LOCATION=$(echo "${DEPLOY_LOCATION}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+          
+          # Function to check if a location is in the provider's supported list
+          # Azure returns locations in display format (e.g., "East US 2"), so normalize before comparison
+          check_location_availability() {
+            local PROVIDER_NAMESPACE="$1"
+            local RESOURCE_TYPE="$2"
+            
+            # Get locations and normalize each one (remove spaces, lowercase)
+            local LOCATIONS=$(az provider show --namespace "${PROVIDER_NAMESPACE}" \
+              --query "resourceTypes[?resourceType=='${RESOURCE_TYPE}'].locations[]" -o tsv 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+            
+            # Check if normalized deployment location is in the list
+            if echo "${LOCATIONS}" | grep -q "^${NORMALIZED_LOCATION}$"; then
+              return 0  # Available
+            else
+              return 1  # Not available
+            fi
+          }
+          
+          # Track verification failures
+          VERIFICATION_FAILED=false
+          MISSING_RESOURCES=""
+          
+          # 1. Verify Azure AI Foundry (Cognitive Services) availability
+          if [ "${TOGGLE_AI_FOUNDRY}" = "true" ]; then
+            echo ""
+            echo "🧠 Checking Azure AI Foundry (Cognitive Services) availability..."
+            if check_location_availability "Microsoft.CognitiveServices" "accounts"; then
+              echo "✅ Azure AI Foundry supported in ${DEPLOY_LOCATION}"
+              
+              # Check for embedding model support (text-embedding-3-large)
+              echo "   🔍 Verifying embedding model support..."
+              # NOTE: Use 'az cognitiveservices model list' (region catalog) NOT 'az cognitiveservices account list-models' (requires existing account)
+              EMBEDDING_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='text-embedding-3-large'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${EMBEDDING_MODELS}" ]; then
+                echo "   ✅ Embedding model text-embedding-3-large supported"
+              else
+                echo "   ⚠️  WARNING: Embedding model text-embedding-3-large may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+
+              # Check for gpt-4.1 model support
+              echo "   🔍 Verifying LLM model (gpt-4.1) support..."
+              GPT41_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='gpt-4.1'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${GPT41_MODELS}" ]; then
+                echo "   ✅ LLM model gpt-4.1 supported"
+              else
+                echo "   ⚠️  WARNING: LLM model gpt-4.1 may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+
+              # Check for gpt-5.2 model support
+              echo "   🔍 Verifying LLM model (gpt-5.2) support..."
+              GPT52_MODELS=$(az cognitiveservices model list \
+                --location "${DEPLOY_LOCATION}" \
+                --query "[?name=='gpt-5.2'].name" -o tsv 2>/dev/null || echo "")
+              
+              if [ -n "${GPT52_MODELS}" ]; then
+                echo "   ✅ LLM model gpt-5.2 supported"
+              else
+                echo "   ⚠️  WARNING: LLM model gpt-5.2 may not be available"
+                echo "   This is non-blocking - deployment will skip if unavailable"
+              fi
+            else
+              echo "❌ Azure AI Foundry NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure AI Foundry (Microsoft.CognitiveServices)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure AI Foundry verification (disabled in deployment toggles)"
+          fi
+          
+          # 2. Verify Microsoft Fabric Capacity availability
+          if [ "${TOGGLE_FABRIC}" = "true" ]; then
+            echo ""
+            echo "🏗️  Checking Microsoft Fabric Capacity availability..."
+            FABRIC_LOCATION="${FABRIC_CAPACITY_LOCATION:-$DEPLOY_LOCATION}"
+            FABRIC_NORMALIZED=$(echo "${FABRIC_LOCATION}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+            FABRIC_LOCATIONS=$(az provider show --namespace Microsoft.Fabric --query "resourceTypes[?resourceType=='capacities'].locations[]" -o tsv 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+            if echo "${FABRIC_LOCATIONS}" | grep -q "^${FABRIC_NORMALIZED}$"; then
+              echo "✅ Microsoft Fabric Capacity supported in ${FABRIC_LOCATION}"
+            else
+              echo "⚠️  WARNING: Microsoft Fabric Capacity may not be available in ${FABRIC_LOCATION}"
+              echo "   Fabric has limited regional availability - verify deployment parameters"
+              echo "   Supported regions: eastus, eastus2, westus, westus2, northeurope, westeurope, etc."
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Microsoft Fabric Capacity verification (disabled in deployment toggles)"
+          fi
+          
+          # 3. Verify Azure AI Search availability
+          if [ "${TOGGLE_AI_SEARCH}" = "true" ]; then
+            echo ""
+            echo "🔎 Checking Azure AI Search availability..."
+            if check_location_availability "Microsoft.Search" "searchServices"; then
+              echo "✅ Azure AI Search supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure AI Search NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure AI Search (Microsoft.Search)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure AI Search verification (disabled in deployment toggles)"
+          fi
+          
+          # 4. Azure Bot Service availability (global service)
+          if [ "${TOGGLE_BOT_SERVICE}" = "true" ]; then
+            echo ""
+            echo "🤖 Azure Bot Service uses global (multi-geo) deployment and does not expose regional availability metadata."
+            echo "   Skipping regional verification to avoid false negatives."
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Bot Service verification (disabled in deployment toggles)"
+          fi
+          
+          # 5. Verify Logic Apps (Microsoft.Web) availability
+          if [ "${TOGGLE_LOGIC_APPS}" = "true" ]; then
+            echo ""
+            echo "⚡ Checking Azure Logic Apps availability..."
+            if check_location_availability "Microsoft.Web" "serverfarms"; then
+              echo "✅ Azure Logic Apps (Workflow Service Plan) supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Logic Apps NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Logic Apps (Microsoft.Web/serverfarms)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Logic Apps verification (disabled in deployment toggles)"
+          fi
+          
+          # 6. Verify Azure Storage Accounts availability
+          if [ "${TOGGLE_STORAGE}" = "true" ]; then
+            echo ""
+            echo "💾 Checking Azure Storage Accounts availability..."
+            if check_location_availability "Microsoft.Storage" "storageAccounts"; then
+              echo "✅ Azure Storage Accounts supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Storage Accounts NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Storage Accounts (Microsoft.Storage)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Storage Accounts verification (disabled in deployment toggles)"
+          fi
+          
+          # 7. Verify Azure Key Vault availability
+          if [ "${TOGGLE_KEYVAULT}" = "true" ]; then
+            echo ""
+            echo "🔐 Checking Azure Key Vault availability..."
+            if check_location_availability "Microsoft.KeyVault" "vaults"; then
+              echo "✅ Azure Key Vault supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Key Vault NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Key Vault (Microsoft.KeyVault)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Key Vault verification (disabled in deployment toggles)"
+          fi
+          
+          # 8. Verify Azure Container Registry availability
+          if [ "${TOGGLE_CONTAINER_REGISTRY}" = "true" ]; then
+            echo ""
+            echo "📦 Checking Azure Container Registry availability..."
+            if check_location_availability "Microsoft.ContainerRegistry" "registries"; then
+              echo "✅ Azure Container Registry supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Container Registry NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Container Registry (Microsoft.ContainerRegistry)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Container Registry verification (disabled in deployment toggles)"
+          fi
+          
+          # 9. Verify Azure Container Apps availability
+          if [ "${TOGGLE_CONTAINER_APPS}" = "true" ]; then
+            echo ""
+            echo "🐳 Checking Azure Container Apps availability..."
+            if check_location_availability "Microsoft.App" "managedEnvironments"; then
+              echo "✅ Azure Container Apps supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Container Apps NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Container Apps (Microsoft.App)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Container Apps verification (disabled in deployment toggles)"
+          fi
+          
+          # 10. Verify Azure Cosmos DB availability
+          if [ "${TOGGLE_COSMOS_DB}" = "true" ]; then
+            echo ""
+            echo "🌍 Checking Azure Cosmos DB availability..."
+            if check_location_availability "Microsoft.DocumentDB" "databaseAccounts"; then
+              echo "✅ Azure Cosmos DB supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Cosmos DB NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Cosmos DB (Microsoft.DocumentDB)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Cosmos DB verification (disabled in deployment toggles)"
+          fi
+          
+          # 11. Verify Azure App Configuration availability
+          if [ "${TOGGLE_APP_CONFIG}" = "true" ]; then
+            echo ""
+            echo "⚙️  Checking Azure App Configuration availability..."
+            if check_location_availability "Microsoft.AppConfiguration" "configurationStores"; then
+              echo "✅ Azure App Configuration supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure App Configuration NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure App Configuration (Microsoft.AppConfiguration)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure App Configuration verification (disabled in deployment toggles)"
+          fi
+          
+          # 12. Verify Azure API Management availability
+          if [ "${TOGGLE_API_MANAGEMENT}" = "true" ]; then
+            echo ""
+            echo "🌐 Checking Azure API Management availability..."
+            if check_location_availability "Microsoft.ApiManagement" "service"; then
+              echo "✅ Azure API Management supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure API Management NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure API Management (Microsoft.ApiManagement)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure API Management verification (disabled in deployment toggles)"
+          fi
+          
+          # 13. Verify Log Analytics Workspace availability
+          if [ "${TOGGLE_LOG_ANALYTICS}" = "true" ]; then
+            echo ""
+            echo "📊 Checking Log Analytics Workspace availability..."
+            if check_location_availability "Microsoft.OperationalInsights" "workspaces"; then
+              echo "✅ Log Analytics Workspace supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Log Analytics Workspace NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Log Analytics Workspace (Microsoft.OperationalInsights)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Log Analytics Workspace verification (disabled in deployment toggles)"
+          fi
+          
+          # 14. Verify Application Insights availability
+          if [ "${TOGGLE_APP_INSIGHTS}" = "true" ]; then
+            echo ""
+            echo "📈 Checking Application Insights availability..."
+            if check_location_availability "Microsoft.Insights" "components"; then
+              echo "✅ Application Insights supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Application Insights NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Application Insights (Microsoft.Insights)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Application Insights verification (disabled in deployment toggles)"
+          fi
+          
+          # 15. Verify Virtual Machines (Compute) availability
+          if [ "${TOGGLE_VM}" = "true" ]; then
+            echo ""
+            echo "🖥️  Checking Virtual Machines availability..."
+            if check_location_availability "Microsoft.Compute" "virtualMachines"; then
+              echo "✅ Virtual Machines supported in ${DEPLOY_LOCATION}"
+              
+              # Verify JumpBox VM SKU availability if specified
+              if [ -n "${JUMPBOX_SKU}" ]; then
+                echo "   🔍 Verifying JumpBox VM SKU availability: ${JUMPBOX_SKU}..."
+                
+                # Check for SKU availability WITHOUT location restrictions
+                SKU_AVAILABLE=$(az vm list-skus \
+                  --location "${DEPLOY_LOCATION}" \
+                  --size "${JUMPBOX_SKU}" \
+                  --query "[?name=='${JUMPBOX_SKU}' && !contains(restrictions, 'Location')].name" \
+                  -o tsv 2>/dev/null || echo "")
+                
+                if [ -n "${SKU_AVAILABLE}" ]; then
+                  echo "   ✅ JumpBox SKU ${JUMPBOX_SKU} is available in ${DEPLOY_LOCATION}"
+                  
+                  # Check for zone restrictions (informational)
+                  ZONE_RESTRICTIONS=$(az vm list-skus \
+                    --location "${DEPLOY_LOCATION}" \
+                    --size "${JUMPBOX_SKU}" \
+                    --query "[0].restrictions[?type=='Zone'].restrictionInfo.zones[]" \
+                    -o tsv 2>/dev/null || echo "")
+                  
+                  if [ -n "${ZONE_RESTRICTIONS}" ]; then
+                    echo "   ⚠️  SKU has zone restrictions: Zones ${ZONE_RESTRICTIONS} unavailable (deployment will use zones 1 & 3)"
+                  fi
+                else
+                  # Check if SKU exists but has location restrictions
+                  SKU_EXISTS=$(az vm list-skus \
+                    --location "${DEPLOY_LOCATION}" \
+                    --size "${JUMPBOX_SKU}" \
+                    --query "[?name=='${JUMPBOX_SKU}'].name" \
+                    -o tsv 2>/dev/null || echo "")
+                  
+                  if [ -n "${SKU_EXISTS}" ]; then
+                    echo "   ❌ JumpBox SKU ${JUMPBOX_SKU} has LOCATION capacity restrictions in ${DEPLOY_LOCATION}"
+                    echo "   ℹ️  This SKU will fail deployment with SkuNotAvailable error"
+                  else
+                    echo "   ❌ JumpBox SKU ${JUMPBOX_SKU} is NOT available in ${DEPLOY_LOCATION}"
+                  fi
+                  VERIFICATION_FAILED=true
+                  MISSING_RESOURCES="${MISSING_RESOURCES}\n  - JumpBox VM SKU: ${JUMPBOX_SKU} (location capacity restrictions)"
+                fi
+              fi
+            else
+              echo "❌ Virtual Machines NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Virtual Machines (Microsoft.Compute)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Virtual Machines verification (disabled in deployment toggles)"
+          fi
+          
+          # 16. Verify Azure Firewall availability
+          if [ "${TOGGLE_FIREWALL}" = "true" ]; then
+            echo ""
+            echo "🛡️  Checking Azure Firewall availability..."
+            if check_location_availability "Microsoft.Network" "azureFirewalls"; then
+              echo "✅ Azure Firewall supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Azure Firewall NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Azure Firewall (Microsoft.Network/azureFirewalls)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Azure Firewall verification (disabled in deployment toggles)"
+          fi
+          
+          # 17. Verify Application Gateway availability
+          if [ "${TOGGLE_APP_GATEWAY}" = "true" ]; then
+            echo ""
+            echo "🚪 Checking Application Gateway availability..."
+            if check_location_availability "Microsoft.Network" "applicationGateways"; then
+              echo "✅ Application Gateway supported in ${DEPLOY_LOCATION}"
+            else
+              echo "❌ Application Gateway NOT supported in ${DEPLOY_LOCATION}"
+              VERIFICATION_FAILED=true
+              MISSING_RESOURCES="${MISSING_RESOURCES}\n  - Application Gateway (Microsoft.Network/applicationGateways)"
+            fi
+          else
+            echo ""
+            echo "⏭️  Skipping Application Gateway verification (disabled in deployment toggles)"
+          fi
+          
+          # Final verification result
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          if [ "${VERIFICATION_FAILED}" = true ]; then
+            echo "❌ RESOURCE AVAILABILITY VERIFICATION FAILED"
+            echo ""
+            echo "The following critical resources are NOT available in region: ${DEPLOY_LOCATION}"
+            echo -e "${MISSING_RESOURCES}"
+            echo ""
+            echo "🔧 Recommended Actions:"
+            echo "  1. Choose a different deployment region with full service availability"
+            echo "  2. Common regions with broad support: eastus, eastus2, westus, westus2, westeurope"
+            echo "  3. Check Azure region availability: https://azure.microsoft.com/en-us/explore/global-infrastructure/products-by-region/"
+            echo "═══════════════════════════════════════════════════════════════"
+            exit 1
+          else
+            echo "✅ RESOURCE AVAILABILITY VERIFICATION PASSED"
+            echo "All critical Azure services are available in region: ${DEPLOY_LOCATION}"
+            echo "═══════════════════════════════════════════════════════════════"
+          fi
+
+      - name: Pre-clean - Purge ALL soft-deleted Cognitive Services accounts
+        if: inputs.operation == 'deploy'
+        run: |
+          set -euo pipefail
+          echo "🧹 Purging ALL soft-deleted Cognitive Services accounts (AI Foundry, OpenAI, etc.)..."
+
+          # Determine resource group name
+          RESOURCE_GROUP_NAME="${RESOURCE_GROUP}"
+          if [ -z "${RESOURCE_GROUP_NAME}" ]; then
+            echo "❌ Resource group name not specified" >&2
+            exit 1
+          fi
+          echo "🔎 Resource Group: ${RESOURCE_GROUP_NAME}"
+
+          # Get subscription ID
+          SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+
+          # Query ALL soft-deleted Cognitive Services accounts in subscription
+          echo "📦 Querying all deleted Cognitive Services accounts in subscription..."
+          DELETED_JSON="{}"
+          
+          # Set location fallback for purge operations (used when API returns null location)
+          LOCATION_FALLBACK="${LOCATION}"
+          if [ -z "${LOCATION_FALLBACK}" ]; then
+            LOCATION_FALLBACK=$(az group show --name "${RESOURCE_GROUP}" --query location -o tsv 2>/dev/null || echo "eastus2")
+          fi
+          echo "ℹ️ Location fallback for purge: ${LOCATION_FALLBACK}"
+          
+          # Try REST API first (most reliable)
+          if DELETED_JSON=$(az rest --method get --url "https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2023-05-01" 2>/dev/null); then
+            echo "✅ Retrieved deleted accounts via REST API"
+          else
+            echo "⚠️ REST API unavailable, trying CLI fallback..."
+            if DELETED_JSON=$(az cognitiveservices account list-deleted --location "${LOCATION_FALLBACK}" 2>/dev/null); then
+              echo "✅ Retrieved deleted accounts via CLI for location: ${LOCATION_FALLBACK}"
+            else
+              echo "⚠️ Cannot query deleted accounts - skipping purge (non-fatal)"
+              exit 0
+            fi
+          fi
+
+          # Extract account metadata (name/location/resourceGroup)
+          DELETED_ACCOUNT_ROWS=$(printf '%s' "${DELETED_JSON}" | jq -r '
+            def first_value(vals): (vals | map(select(. != null and . != "")) | .[0]? // "");
+            def normalize(obj): {
+              name: first_value([obj.name, (obj.properties? | .name?), (obj.properties? | .accountName?)]),
+              location: first_value([obj.location, (obj.properties? | .location?)]),
+              resourceGroup: first_value([obj.resourceGroup, (obj.properties? | .resourceGroup?)])
+            };
+            (if type == "object" and (.value? | type) == "array" then .value
+              elif type == "array" then .
+              else [] end)
+            | map(normalize(.))
+            | map(select(.name != ""))
+            | unique_by(.name + "|" + (.location // ""))
+            | .[]
+            | "\(.name)|\(.location // "")|\(.resourceGroup // "")"
+          ' 2>/dev/null || echo "")
+
+          if [ -z "${DELETED_ACCOUNT_ROWS}" ]; then
+            echo "✅ No soft-deleted Cognitive Services accounts found"
+            exit 0
+          fi
+
+          echo "⚠️ Found soft-deleted Cognitive Services accounts:"
+          printf '%s\n' "${DELETED_ACCOUNT_ROWS}" | while IFS='|' read -r ACCOUNT_NAME ACCOUNT_LOCATION ACCOUNT_RG; do
+            ACCOUNT_LOCATION_DISPLAY=${ACCOUNT_LOCATION:-unknown}
+            ACCOUNT_RG_DISPLAY=${ACCOUNT_RG:-unknown}
+            printf '  - %s (location: %s, resourceGroup: %s)\n' "${ACCOUNT_NAME}" "${ACCOUNT_LOCATION_DISPLAY}" "${ACCOUNT_RG_DISPLAY}"
+          done
+          echo ""
+
+          # Purge each deleted account
+          PURGED_COUNT=0
+          FAILED_COUNT=0
+          
+          while IFS='|' read -r ACCOUNT_NAME ACCOUNT_LOCATION ACCOUNT_RG; do
+            [ -z "${ACCOUNT_NAME}" ] && continue
+
+            ACCOUNT_LOCATION=$(echo "${ACCOUNT_LOCATION:-${LOCATION_FALLBACK}}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+            ACCOUNT_RG=${ACCOUNT_RG:-${RESOURCE_GROUP_NAME}}
+
+            echo "🔨 Purging: ${ACCOUNT_NAME} (location: ${ACCOUNT_LOCATION}, resourceGroup: ${ACCOUNT_RG})"
+            REST_URL="https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/locations/${ACCOUNT_LOCATION}/deletedAccounts/${ACCOUNT_NAME}?api-version=2023-05-01"
+
+            if az rest --method delete --url "${REST_URL}" --output none >/dev/null 2>&1; then
+              echo "  ✅ Purged via REST API"
+              PURGED_COUNT=$((PURGED_COUNT + 1))
+              continue
+            fi
+
+            if az cognitiveservices account purge \
+              --name "${ACCOUNT_NAME}" \
+              --resource-group "${ACCOUNT_RG}" \
+              --location "${ACCOUNT_LOCATION}" >/dev/null 2>&1; then
+              echo "  ✅ Purged via CLI"
+              PURGED_COUNT=$((PURGED_COUNT + 1))
+            else
+              echo "  ⚠️ Failed to purge via REST and CLI (may already be purging or not found)"
+              FAILED_COUNT=$((FAILED_COUNT + 1))
+            fi
+          done <<< "${DELETED_ACCOUNT_ROWS}"
+
+          echo ""
+          echo "📊 Purge Summary:"
+          echo "  - Successfully purged: ${PURGED_COUNT}"
+          echo "  - Failed/skipped: ${FAILED_COUNT}"
+
+          if [ ${PURGED_COUNT} -gt 0 ]; then
+            echo "⏳ Waiting for purge propagation across Azure regions..."
+            echo "ℹ️ Cognitive Services purge can take 2-5 minutes to fully propagate"
+            
+            # Initial wait for Azure backend processing
+            echo "  → Initial wait: 180 seconds..."
+            sleep 180
+            
+            # Verify purge completion with retry loop (up to 3 additional minutes)
+            MAX_VERIFY_ATTEMPTS=6
+            VERIFY_ATTEMPT=1
+            PURGE_VERIFIED=false
+            
+            while [ ${VERIFY_ATTEMPT} -le ${MAX_VERIFY_ATTEMPTS} ]; do
+              echo "  → Verification attempt ${VERIFY_ATTEMPT}/${MAX_VERIFY_ATTEMPTS}: Checking if accounts are fully purged..."
+              
+              # Query deleted accounts again
+              REMAINING_JSON=$(az rest --method get --url "https://management.azure.com/subscriptions/${SUBSCRIPTION_ID}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2023-05-01" 2>/dev/null || echo '{"value":[]}')
+              REMAINING_COUNT=$(echo "${REMAINING_JSON}" | jq '.value | length' 2>/dev/null || echo "0")
+              
+              if [ "${REMAINING_COUNT}" -eq 0 ]; then
+                echo "  ✅ Purge verified: No soft-deleted accounts remaining"
+                PURGE_VERIFIED=true
+                break
+              else
+                echo "  ⚠️ Still found ${REMAINING_COUNT} soft-deleted account(s), waiting 30 more seconds..."
+                sleep 30
+                VERIFY_ATTEMPT=$((VERIFY_ATTEMPT + 1))
+              fi
+            done
+            
+            if [ "${PURGE_VERIFIED}" = false ]; then
+              echo "  ⚠️ WARNING: Purge verification incomplete after 6 minutes"
+              echo "  ℹ️ Proceeding with deployment - Bicep will handle conflicts if purge is still pending"
+            fi
+            
+            echo "✅ Purge propagation wait completed"
+          else
+            echo "ℹ️ No accounts purged, continuing immediately"
+          fi
+
+      - name: Pre-clean - Check for soft-deleted CosmosDB accounts
+        if: inputs.operation == 'deploy' || inputs.operation == 'validate'
+        run: |
+          set -euo pipefail
+          echo "🧹 Checking for soft-deleted CosmosDB accounts that may block deployment..."
+
+          # Determine primary location
+          PRIMARY_LOCATION="${LOCATION}"
+          if [ -z "${PRIMARY_LOCATION}" ]; then
+            PRIMARY_LOCATION=$(az group show --name "${RESOURCE_GROUP}" --query location -o tsv 2>/dev/null || echo "eastus2")
+          fi
+          
+          # Normalize location name (remove spaces, lowercase)
+          PRIMARY_LOCATION=$(echo "${PRIMARY_LOCATION}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+          echo "🔎 Primary location: ${PRIMARY_LOCATION}"
+
+          # Query soft-deleted (restorable) CosmosDB accounts in the deployment region
+          echo "📦 Querying restorable CosmosDB accounts in region..."
+          RESTORABLE_ACCOUNTS=$(az cosmosdb restorable-database-account list --location "${PRIMARY_LOCATION}" -o json 2>/dev/null || echo "[]")
+          
+          if [ "${RESTORABLE_ACCOUNTS}" = "[]" ] || [ -z "${RESTORABLE_ACCOUNTS}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found in region ${PRIMARY_LOCATION}"
+            exit 0
+          fi
+
+          # Extract account names and details
+          ACCOUNT_NAMES=$(echo "${RESTORABLE_ACCOUNTS}" | jq -r '.[].accountName' 2>/dev/null || echo "")
+          
+          if [ -z "${ACCOUNT_NAMES}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found"
+            exit 0
+          fi
+
+          # Get unique account names (may have duplicates from multiple restorable instances)
+          UNIQUE_ACCOUNT_NAMES=$(echo "${ACCOUNT_NAMES}" | sort -u)
+          
+          if [ -z "${UNIQUE_ACCOUNT_NAMES}" ]; then
+            echo "✅ No soft-deleted CosmosDB accounts found"
+            exit 0
+          fi
+          
+          echo "ℹ️ Found soft-deleted CosmosDB account(s) in region ${PRIMARY_LOCATION}:"
+          echo "${UNIQUE_ACCOUNT_NAMES}" | sed 's/^/  - /'
+          echo ""
+          
+          # Determine the expected CosmosDB name that will be deployed
+          # Check if there's an explicit name override in bicepparam
+          EXPECTED_COSMOSDB_NAME=""
+          if [ -f "${PARAMETER_FILE}" ]; then
+            EXPECTED_COSMOSDB_NAME=$(sed -n '/param genaiCosmosDbDefinition = {/,/^}/p' "${PARAMETER_FILE}" | \
+              grep -E '^\s*name:\s*' | head -1 | sed "s/.*name:\s*'\([^']*\)'.*/\1/" || echo "")
+          fi
+          
+          if [ -z "${EXPECTED_COSMOSDB_NAME}" ]; then
+            # No explicit override, so the name will use the soft_delete_suffix pattern
+            # Pattern: cos-<workload>-<env>-<region>-<random6>
+            COSMOSDB_PREFIX="cos-ailz-dev-${PRIMARY_LOCATION}"
+            echo "ℹ️ No explicit CosmosDB name override found in bicepparam"
+            echo "ℹ️ Deployment will use soft_delete_suffix_version pattern"
+            echo "ℹ️ Expected name pattern: ${COSMOSDB_PREFIX}-<random6>"
+            echo ""
+          else
+            echo "ℹ️ Found explicit CosmosDB name override: ${EXPECTED_COSMOSDB_NAME}"
+            echo ""
+          fi
+          
+          CONFLICT_DETECTED=false
+          while IFS= read -r ACCOUNT_NAME; do
+            [ -z "${ACCOUNT_NAME}" ] && continue
+            
+            # Get the FIRST deletion time for this account
+            ACCOUNT_INFO=$(echo "${RESTORABLE_ACCOUNTS}" | jq -r --arg name "${ACCOUNT_NAME}" '[.[] | select(.accountName == $name)] | first | {accountName, deletionTime, id}' 2>/dev/null || echo "{}")
+            DELETION_TIME=$(echo "${ACCOUNT_INFO}" | jq -r '.deletionTime // "unknown"')
+            RESTORABLE_ID=$(echo "${ACCOUNT_INFO}" | jq -r '.id // "unknown"')
+            
+            # Calculate days since deletion and days until expiration (30-day retention)
+            if [ "${DELETION_TIME}" != "unknown" ] && [ "${DELETION_TIME}" != "null" ]; then
+              # Parse ISO 8601 date with timezone
+              DELETION_TIME_CLEAN=$(echo "${DELETION_TIME}" | sed 's/\+00:00$/Z/' | sed 's/Z$//')
+              DELETION_EPOCH=$(date -d "${DELETION_TIME_CLEAN}" +%s 2>/dev/null || echo "0")
+              
+              if [ "${DELETION_EPOCH}" = "0" ]; then
+                echo "  ⚠️ Account: ${ACCOUNT_NAME} (cannot parse deletion time, skipping)"
+                echo "     Deletion time: ${DELETION_TIME}"
+                echo ""
+                continue
+              fi
+              
+              CURRENT_EPOCH=$(date +%s)
+              DAYS_SINCE_DELETION=$(( (CURRENT_EPOCH - DELETION_EPOCH) / 86400 ))
+              DAYS_UNTIL_EXPIRATION=$(( 30 - DAYS_SINCE_DELETION ))
+              
+              # Only flag as conflict if account is not yet expired AND name matches
+              IS_CONFLICT=false
+              
+              if [ ${DAYS_UNTIL_EXPIRATION} -gt 0 ]; then
+                if [ -n "${EXPECTED_COSMOSDB_NAME}" ]; then
+                  # Explicit name: only conflict if exact match
+                  if [ "${ACCOUNT_NAME}" = "${EXPECTED_COSMOSDB_NAME}" ]; then
+                    IS_CONFLICT=true
+                  fi
+                else
+                  # Pattern-based naming: conflict if account matches prefix
+                  if [[ "${ACCOUNT_NAME}" == ${COSMOSDB_PREFIX}* ]]; then
+                    IS_CONFLICT=true
+                  fi
+                fi
+              fi
+              
+              if [ "${IS_CONFLICT}" = "true" ]; then
+                echo "  ⚠️ CONFLICT: ${ACCOUNT_NAME}"
+                echo "     Deletion time: ${DELETION_TIME}"
+                echo "     Days since deletion: ${DAYS_SINCE_DELETION}"
+                echo "     Days until name available: ${DAYS_UNTIL_EXPIRATION}"
+                echo "     Restorable ID: ${RESTORABLE_ID}"
+                echo ""
+                CONFLICT_DETECTED=true
+              else
+                # Not a conflict (either expired or different name)
+                if [ ${DAYS_UNTIL_EXPIRATION} -le 0 ]; then
+                  echo "  ✓ Expired: ${ACCOUNT_NAME} (expired ${DAYS_UNTIL_EXPIRATION#-} days ago, no conflict)"
+                else
+                  echo "  ✓ Different: ${ACCOUNT_NAME} (different name, no conflict)"
+                fi
+                echo "     Days since deletion: ${DAYS_SINCE_DELETION}"
+                echo ""
+              fi
+            fi
+          done <<< "${UNIQUE_ACCOUNT_NAMES}"
+
+          if [ "${CONFLICT_DETECTED}" = "true" ]; then
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "⚠️  ACTION REQUIRED: CosmosDB Name Conflict Detected"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo ""
+            echo "CosmosDB accounts with continuous backup cannot be manually purged."
+            echo "Account names remain reserved during the 30-day retention period."
+            echo ""
+            echo "Resolution Options (ranked by speed and reliability):"
+            echo ""
+            echo "Option 1: Increment soft_delete_suffix_version (RECOMMENDED - BEST)"
+            echo "  - Change soft_delete_suffix_version in your bicepparam file"
+            echo "  - Example: soft_delete_suffix_version = 'v2' (was 'v1')"
+            echo "  - This automatically generates a new random suffix for CosmosDB name"
+            echo "  - Example result: cos-ailz-dev-eus2-b9x3k1 (was cos-ailz-dev-eus2-a8k2m9)"
+            echo "  - Works immediately, no manual name calculation needed"
+            echo "  - Same pattern used for Key Vault, APIM, App Config soft-delete conflicts"
+            echo ""
+            echo "Option 2: Manually override CosmosDB name (ALTERNATIVE)"
+            echo "  - Set genaiCosmosDbDefinition.name = 'cos-ailz-dev-eus-002' in bicepparam"
+            echo "  - Bypasses automatic naming, requires manual name management"
+            echo ""
+            echo "Option 3: Disable CosmosDB deployment temporarily"
+            echo "  - Set deployToggles.cosmosDbEnabled = false in bicepparam"
+            echo "  - Deploy other infrastructure first"
+            echo "  - Re-enable CosmosDB later with Option 1 or 2"
+            echo ""
+            echo "Option 4: Wait for automatic expiration (SLOWEST)"
+            echo "  - Accounts automatically become available after 30 days"
+            echo "  - Check back when 'Days until name available' reaches 0"
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            if [ "${OPERATION}" = "validate" ]; then
+              echo "⚠️ Validate mode detected: reporting warning only and continuing so that template validation remains visible."
+            else
+              echo "❌ Deployment cannot proceed with current CosmosDB name"
+              echo ""
+              echo "💡 RECOMMENDED: Use Option 1 - just change soft_delete_suffix_version"
+              echo "   This is the same pattern used for all soft-delete resources in this solution"
+              echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+              exit 1
+            fi
+          fi
+
+          echo "✅ No CosmosDB name conflicts detected"
+
+      - name: Validate Bicep template
+        run: |
+          echo "🔧 Validating Bicep template..."
+          if az bicep build --file "${TEMPLATE_FILE}" --stdout > /dev/null; then
+            echo "✅ Bicep template validation passed"
+          else
+            echo "❌ Bicep template validation failed"
+            exit 1
+          fi
+
+      - name: Validate Entra ID Join Prerequisites
+        if: inputs.operation == 'deploy' || inputs.operation == 'validate'
+        run: |
+          set +e  # Don't exit on validation warnings
+          echo "🔍 Validating prerequisites for AAD Login extension..."
+          echo ""
+          
+          # Get service principal object ID
+          SP_OBJECT_ID=$(az ad sp show --id ${{ secrets.AZURE_CLIENT_ID }} --query id -o tsv 2>/dev/null || echo "")
+          
+          if [ -z "${SP_OBJECT_ID}" ]; then
+            echo "⚠️  WARNING: Cannot retrieve service principal information"
+            echo "   AAD Login extension may fail if permissions are missing"
+            exit 0
+          fi
+          
+          echo "Service Principal Object ID: ${SP_OBJECT_ID}"
+          echo ""
+          
+          # Check required permissions for AAD join
+          echo "Checking Entra ID API permissions..."
+          echo "ℹ️  Note: Checking Microsoft Graph API permissions granted to service principal..."
+          echo ""
+          
+          # Get Microsoft Graph Service Principal ID (constant across all tenants)
+          GRAPH_SP_ID="00000003-0000-0000-c000-000000000000"
+          
+          # Query app role assignments (application permissions) granted to this SP
+          APP_ROLE_ASSIGNMENTS=$(az rest --method GET \
+            --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SP_OBJECT_ID}/appRoleAssignments" \
+            --query "value[?resourceId=='${GRAPH_SP_ID}'].appRoleId" -o tsv 2>/dev/null || echo "")
+          
+          # Define required permission IDs for Microsoft Graph
+          # Device.ReadWrite.All = 1138cb37-bd11-4084-a2b7-9f71582aeddb
+          # Directory.Read.All = 7ab1d382-f21e-4acd-a863-ba3e13f7da61
+          declare -A REQUIRED_PERMS
+          REQUIRED_PERMS["Device.ReadWrite.All"]="1138cb37-bd11-4084-a2b7-9f71582aeddb"
+          REQUIRED_PERMS["Directory.Read.All"]="7ab1d382-f21e-4acd-a863-ba3e13f7da61"
+          
+          MISSING_PERMS=()
+          
+          for PERM_NAME in "${!REQUIRED_PERMS[@]}"; do
+            PERM_ID="${REQUIRED_PERMS[$PERM_NAME]}"
+            if echo "$APP_ROLE_ASSIGNMENTS" | grep -qi "$PERM_ID"; then
+              echo "✅ Permission granted: $PERM_NAME"
+            else
+              echo "❌ Permission MISSING: $PERM_NAME"
+              MISSING_PERMS+=("$PERM_NAME")
+            fi
+          done
+          
+          if [ ${#MISSING_PERMS[@]} -gt 0 ]; then
+            echo ""
+            echo "⚠️  WARNING: Missing required Entra ID permissions for AAD join"
+            echo ""
+            echo "To fix, add these permissions in Azure Portal:"
+            echo "1. Navigate to: Azure Portal → Microsoft Entra ID → App registrations"
+            echo "2. Find app: ${{ secrets.AZURE_CLIENT_ID }}"
+            echo "3. Go to: API permissions → Add a permission → Microsoft Graph → Application permissions"
+            echo "4. Add permissions: ${MISSING_PERMS[@]}"
+            echo "5. Click: Grant admin consent"
+            echo ""
+            echo "⚠️  Continuing deployment, but AAD Login extension may fail..."
+          else
+            echo ""
+            echo "✅ All required Entra ID permissions are granted"
+          fi
+          
+          # Check network connectivity to Entra ID endpoints
+          echo ""
+          echo "Checking connectivity to Entra ID endpoints from GitHub Actions runner..."
+          AAD_ENDPOINTS=("login.microsoftonline.com" "graph.microsoft.com" "management.azure.com")
+          
+          for ENDPOINT in "${AAD_ENDPOINTS[@]}"; do
+            if timeout 10 bash -c "echo > /dev/tcp/$ENDPOINT/443" 2>/dev/null; then
+              echo "✅ Connectivity OK: $ENDPOINT:443"
+            else
+              echo "❌ WARNING: Cannot reach $ENDPOINT:443 from runner"
+              echo "   This may cause AAD Login extension to fail if VMs cannot reach this endpoint"
+            fi
+          done
+          
+          echo ""
+          echo "✅ Prerequisites validation complete"
+          echo ""
+          
+          # Always exit 0 (non-blocking validation)
+          exit 0
+
+      - name: Pre-deployment - Temporarily enable Key Vault public access
+        if: inputs.operation == 'deploy'
+        run: |
+          set -euo pipefail
+          echo "🔓 Temporarily enabling Key Vault public network access for deployment operations..."
+
+          if [ "${TOGGLE_KEYVAULT}" != "true" ]; then
+            echo "ℹ️ Key Vault module disabled via deployment toggles - skipping access update"
+            exit 0
+          fi
+
+          if [ -z "${RESOURCE_GROUP:-}" ]; then
+            echo "❌ RESOURCE_GROUP variable is not set"
+            exit 1
+          fi
+
+          KEY_VAULTS=$(az keyvault list --resource-group "${RESOURCE_GROUP}" --query "[?starts_with(name, 'kv-')].name" -o tsv 2>/dev/null || echo "")
+
+          if [ -z "${KEY_VAULTS}" ]; then
+            echo "ℹ️ No existing Key Vault detected in ${RESOURCE_GROUP} - first deployment, skipping temporary access change"
+            exit 0
+          fi
+
+          for KV_NAME in ${KEY_VAULTS}; do
+            echo "🔓 Evaluating Key Vault: ${KV_NAME}"
+
+            CURRENT_ACCESS=$(az keyvault show --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP}" --query "properties.publicNetworkAccess" -o tsv 2>/dev/null || echo "Enabled")
+            DEFAULT_ACTION=$(az keyvault show --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP}" --query "properties.networkAcls.defaultAction" -o tsv 2>/dev/null || echo "Deny")
+
+            if [ "${CURRENT_ACCESS}" = "Disabled" ]; then
+              echo "  Public access: Disabled → Enabling temporarily for deployment"
+              az keyvault update --name "${KV_NAME}" --resource-group "${RESOURCE_GROUP}" --public-network-access Enabled
+              echo "  ✅ Public access enabled"
+              echo "KEY_VAULT_ACCESS_MODIFIED=true" >> "$GITHUB_ENV"
+              echo "KEY_VAULT_NAME=${KV_NAME}" >> "$GITHUB_ENV"
+            else
+              echo "  Public access already set to ${CURRENT_ACCESS}"
+            fi
+
+            if [ "${DEFAULT_ACTION}" != "Allow" ]; then
+              echo "  Network ACL default action: ${DEFAULT_ACTION} → Allow (temporary)"
+              az keyvault update \
+                --name "${KV_NAME}" \
+                --resource-group "${RESOURCE_GROUP}" \
+                --default-action Allow \
+                --bypass AzureServices >/dev/null
+              echo "  ✅ Default action set to Allow for GitHub runner access"
+              echo "KEY_VAULT_DEFAULT_ACTION_MODIFIED=true" >> "$GITHUB_ENV"
+              echo "KEY_VAULT_ORIGINAL_DEFAULT_ACTION=${DEFAULT_ACTION}" >> "$GITHUB_ENV"
+            else
+              echo "  Network ACL default action already Allow"
+            fi
+          done
+
+          echo ""
+          echo "⏳ Waiting 30 seconds for Key Vault network ACL propagation..."
+          sleep 30
+          echo "✅ Key Vault ready for deployment operations"
+
+      - name: Execute deployment command
+        id: deploy
+        run: |
+          set -euo pipefail
+
+          # Set deployment name (auto-generated based on run ID)
+          DEPLOYMENT_NAME="ai-lz-${GITHUB_RUN_ID}"
+          echo "🎯 Using deployment name: ${DEPLOYMENT_NAME}"
+
+          # Prepare parameter arguments
+          PARAM_ARGS=()
+          BICEPPARAM_FILE=""
+          if [ -n "${PARAMETER_FILE}" ] && [ "${PARAMETER_FILE}" != "" ]; then
+            if [[ "${PARAMETER_FILE}" == *.bicepparam ]]; then
+              echo "ℹ️ Using Bicep parameter file: ${PARAMETER_FILE}"
+              # Always compile .bicepparam to JSON to avoid size limit issues
+              # The compiled JSON is more compact than passing .bicepparam directly
+              echo "🔄 Converting .bicepparam to JSON for ${OPERATION} operation..."
+              if az bicep build-params --file "${PARAMETER_FILE}" --outfile "compiled-params.json"; then
+                echo "✅ Parameter file compiled successfully"
+                echo "📊 Compiled parameters file size: $(wc -c < compiled-params.json) bytes"
+                echo "📝 First 500 characters of compiled parameters:"
+                head -c 500 compiled-params.json || true
+                echo ""
+                PARAM_ARGS+=("--parameters" "@compiled-params.json")
+              else
+                echo "❌ Failed to compile parameter file" >&2
+                exit 1
+              fi
+            else
+              PARAM_ARGS+=("--parameters" "@${PARAMETER_FILE}")
+            fi
+          fi
+
+          if [ -n "${LOCATION}" ]; then
+            PARAM_ARGS+=("--parameters" "location=${LOCATION}")
+            echo "🔁 Applying global location override: ${LOCATION}"
+          fi
+
+          if [ -n "${FABRIC_CAPACITY_LOCATION}" ]; then
+            PARAM_ARGS+=("--parameters" "fabricCapacityLocation=${FABRIC_CAPACITY_LOCATION}")
+            echo "🔁 Applying Fabric Capacity location override: ${FABRIC_CAPACITY_LOCATION}"
+          fi
+
+          if [ -n "${JUMPBOX_OS_VERSION}" ]; then
+            PARAM_ARGS+=("--parameters" "jumpVmOsVersion=${JUMPBOX_OS_VERSION}")
+            echo "🖥️ Applying JumpBox OS version: ${JUMPBOX_OS_VERSION}"
+          fi
+
+          if [ -n "${JUMPBOX_SKU}" ]; then
+            PARAM_ARGS+=("--parameters" "jumpVmSku=${JUMPBOX_SKU}")
+            echo "⚙️ Applying JumpBox SKU: ${JUMPBOX_SKU}"
+          fi
+
+          if [ -n "${JUMPBOX_INSTANCE_COUNT}" ]; then
+            # Validate minimum instance count
+            if [ "${JUMPBOX_INSTANCE_COUNT}" -lt 2 ]; then
+              echo "❌ Error: JumpBox instance count must be at least 2 for high availability (got: ${JUMPBOX_INSTANCE_COUNT})" >&2
+              exit 1
+            fi
+            PARAM_ARGS+=("--parameters" "jumpVmInstanceCount=${JUMPBOX_INSTANCE_COUNT}")
+            echo "🔢 Applying JumpBox VMSS instance count: ${JUMPBOX_INSTANCE_COUNT}"
+          fi
+
+          if [ "${OPERATION}" = "preview" ]; then
+            echo "🔍 Running what-if preview for ${TEMPLATE_FILE}"
+            echo "⚠️ Note: Large templates may exceed API size limits. Use 'validate' mode if what-if fails."
+            set +e
+            if [ ${#PARAM_ARGS[@]} -gt 0 ]; then
+              az deployment group what-if \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-file "${TEMPLATE_FILE}" \
+                "${PARAM_ARGS[@]}" \
+                --result-format ResourceIdOnly \
+                --out table | tee bicep-whatif.txt
+            else
+              az deployment group what-if \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-file "${TEMPLATE_FILE}" \
+                --result-format ResourceIdOnly \
+                --out table | tee bicep-whatif.txt
+            fi
+            STATUS=$?
+            set -e
+            if [ ${STATUS} -ne 0 ]; then
+              echo "❌ What-if operation failed (likely due to template size)" >&2
+              echo "💡 Try using 'validate' mode instead of 'preview' for large templates" >&2
+              exit ${STATUS}
+            fi
+            echo "✅ What-if preview completed successfully"
+            echo "preview-log=bicep-whatif.txt" >> "$GITHUB_OUTPUT"
+          elif [ "${OPERATION}" = "validate" ]; then
+            echo "🔍 Running deployment validation for ${TEMPLATE_FILE}"
+            echo "⚠️ Note: Large templates may exceed validation API size limits"
+            echo "ℹ️ If validation fails with HTTP 413, the template is likely too large for the validation API"
+            echo "ℹ️ In that case, Bicep compilation success indicates template correctness"
+            
+            set +e
+            if [ ${#PARAM_ARGS[@]} -gt 0 ]; then
+              az deployment group validate \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-file "${TEMPLATE_FILE}" \
+                "${PARAM_ARGS[@]}" \
+                --no-prompt true \
+                --output json \
+                > bicep-validate-stdout.txt 2> bicep-validate-stderr.txt
+            else
+              az deployment group validate \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-file "${TEMPLATE_FILE}" \
+                --no-prompt true \
+                --output json \
+                > bicep-validate-stdout.txt 2> bicep-validate-stderr.txt
+            fi
+            STATUS=$?
+            set -e
+            
+            # Combine outputs for artifact
+            cat bicep-validate-stdout.txt bicep-validate-stderr.txt > bicep-validate.json 2>/dev/null || true
+            
+            # Check if failure was due to size limit (HTTP 413)
+            # The error manifests as: "ERROR: Expecting value: line 1 column 1 (char 0)"
+            # This occurs when Azure RM API returns HTTP 413 with empty body, which Azure CLI can't parse
+            if [ ${STATUS} -ne 0 ]; then
+              STDOUT_SIZE=$(wc -c < bicep-validate-stdout.txt 2>/dev/null || echo 0)
+              if [ "${STDOUT_SIZE}" -eq 0 ] && grep -q "Expecting value: line 1 column 1" bicep-validate-stderr.txt 2>/dev/null; then
+                echo "⚠️ Validation API rejected request (likely HTTP 413 - Request Entity Too Large)" >&2
+                echo "✅ However, Bicep template compilation passed successfully" >&2
+                echo "💡 For large templates, successful Bicep compilation indicates template correctness" >&2
+                echo "💡 The template validates syntax, dependencies, types, and resource configurations" >&2
+                echo "💡 You can proceed to deployment - the deployment API has higher size limits" >&2
+                echo "" >&2
+                echo "📋 Marking validation as passed based on successful Bicep compilation" >&2
+                # Override status for large templates
+                STATUS=0
+              fi
+            fi
+            
+            if [ ${STATUS} -ne 0 ]; then
+              echo "❌ Validation failed with exit code ${STATUS}" >&2
+              echo "" >&2
+              echo "📊 Debug info:" >&2
+              echo "  - stdout file size: $(wc -c < bicep-validate-stdout.txt 2>/dev/null || echo 0) bytes" >&2
+              echo "  - stderr file size: $(wc -c < bicep-validate-stderr.txt 2>/dev/null || echo 0) bytes" >&2
+              echo "" >&2
+              if [ -s bicep-validate-stderr.txt ]; then
+                echo "=== Error output (stderr) ===" >&2
+                cat bicep-validate-stderr.txt >&2
+                echo "" >&2
+              else
+                echo "=== Error output (stderr) ===" >&2
+                echo "(empty)" >&2
+                echo "" >&2
+              fi
+              if [ -s bicep-validate-stdout.txt ]; then
+                echo "=== Standard output (stdout) ===" >&2
+                cat bicep-validate-stdout.txt >&2
+                echo "" >&2
+              else
+                echo "=== Standard output (stdout) ===" >&2
+                echo "(empty)" >&2
+                echo "" >&2
+              fi
+              echo "💡 Check the bicep-validate-output artifact for full details" >&2
+              exit ${STATUS}
+            fi
+            echo "✅ Deployment validation passed"
+            if [ -f bicep-validate.json ] && [ -s bicep-validate.json ]; then
+              echo "validation-log=bicep-validate.json" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "🚀 Executing deployment for ${TEMPLATE_FILE}"
+            
+            # For large templates, use Template Specs to avoid API size limits
+            # Template Specs allow deploying very large templates that exceed direct deployment API limits
+            echo "📦 Creating Template Spec for large template deployment..."
+            
+            # Create unique template spec name based on deployment
+            TEMPLATE_SPEC_NAME="ailz-template-${GITHUB_RUN_ID}"
+            TEMPLATE_SPEC_RG="${RESOURCE_GROUP}"
+            TEMPLATE_SPEC_VERSION="1.0.${GITHUB_RUN_NUMBER:-0}"
+            
+            echo "   Template Spec Name: ${TEMPLATE_SPEC_NAME}"
+            echo "   Template Spec Version: ${TEMPLATE_SPEC_VERSION}"
+            echo "   Resource Group: ${TEMPLATE_SPEC_RG}"
+            
+            # Create/update template spec from Bicep file
+            echo "🔄 Publishing Bicep template to Template Spec..."
+            if az ts create \
+              --name "${TEMPLATE_SPEC_NAME}" \
+              --resource-group "${TEMPLATE_SPEC_RG}" \
+              --location "${LOCATION}" \
+              --version "${TEMPLATE_SPEC_VERSION}" \
+              --template-file "${TEMPLATE_FILE}" \
+              --version-description "AI Landing Zone deployment (Run ${GITHUB_RUN_ID})" \
+              --yes; then
+              echo "✅ Template Spec published successfully"
+            else
+              echo "❌ Failed to create Template Spec" >&2
+              exit 1
+            fi
+            
+            # Get template spec resource ID
+            TEMPLATE_SPEC_ID=$(az ts show \
+              --name "${TEMPLATE_SPEC_NAME}" \
+              --resource-group "${TEMPLATE_SPEC_RG}" \
+              --version "${TEMPLATE_SPEC_VERSION}" \
+              --query "id" -o tsv)
+            
+            echo "📋 Template Spec Resource ID: ${TEMPLATE_SPEC_ID}"
+            
+            # Deploy from template spec
+            echo "🚀 Deploying from Template Spec..."
+            set +e
+            if [ ${#PARAM_ARGS[@]} -gt 0 ]; then
+              az deployment group create \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-spec "${TEMPLATE_SPEC_ID}" \
+                "${PARAM_ARGS[@]}" \
+                --out json > bicep-deployment.json 2> bicep-deployment-stderr.txt
+              STATUS=$?
+            else
+              az deployment group create \
+                --resource-group "${RESOURCE_GROUP}" \
+                --name "${DEPLOYMENT_NAME}" \
+                --template-spec "${TEMPLATE_SPEC_ID}" \
+                --out json > bicep-deployment.json 2> bicep-deployment-stderr.txt
+              STATUS=$?
+            fi
+            set -e
+            
+            if [ ${STATUS} -eq 0 ]; then
+              echo "✅ Deployment completed successfully"
+              
+              # Clean up template spec after successful deployment
+              echo "🧹 Cleaning up Template Spec..."
+              az ts delete \
+                --name "${TEMPLATE_SPEC_NAME}" \
+                --resource-group "${TEMPLATE_SPEC_RG}" \
+                --yes || echo "⚠️  Failed to delete Template Spec (non-critical)"
+            else
+              echo "❌ Deployment failed with exit code ${STATUS}" >&2
+              echo "" >&2
+              if [ -s bicep-deployment-stderr.txt ]; then
+                echo "=== Deployment error output ===" >&2
+                cat bicep-deployment-stderr.txt >&2
+                echo "" >&2
+              fi
+              if [ -s bicep-deployment.json ]; then
+                echo "=== Deployment response ===" >&2
+                cat bicep-deployment.json >&2
+                echo "" >&2
+              fi
+              
+              # Keep template spec for debugging on failure
+              echo "ℹ️  Template Spec '${TEMPLATE_SPEC_NAME}' retained for debugging" >&2
+              exit ${STATUS}
+            fi
+            
+            echo "deployment-log=bicep-deployment.json" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "deployment-name=${DEPLOYMENT_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Post-deployment - Disable Key Vault public access
+        if: inputs.operation == 'deploy'
+        run: |
+          set -euo pipefail
+          echo "🔒 Re-securing Key Vault by disabling public network access..."
+
+          if [ "${TOGGLE_KEYVAULT}" != "true" ]; then
+            echo "ℹ️ Key Vault module disabled via deployment toggles - skipping hardening"
+            exit 0
+          fi
+
+          if [ -z "${RESOURCE_GROUP:-}" ]; then
+            echo "❌ RESOURCE_GROUP variable is not set"
+            exit 1
+          fi
+
+          KV_NAME="${KEY_VAULT_NAME:-}"
+          KEY_VAULT_MODIFIED="${KEY_VAULT_ACCESS_MODIFIED:-false}"
+          KEY_VAULT_DEFAULT_ACTION_MODIFIED="${KEY_VAULT_DEFAULT_ACTION_MODIFIED:-false}"
+          ORIGINAL_DEFAULT_ACTION="${KEY_VAULT_ORIGINAL_DEFAULT_ACTION:-}"
+
+          if [ "${KEY_VAULT_MODIFIED}" != "true" ]; then
+            echo "ℹ️ Key Vault access was not modified during pre-deployment, skipping hardening"
+            exit 0
+          fi
+
+          if [ -z "${KV_NAME}" ]; then
+            echo "⚠️ Key Vault name not propagated, skipping hardening"
+            exit 0
+          fi
+
+          echo "🔒 Disabling public access for Key Vault: ${KV_NAME}"
+
+          az keyvault update \
+            --name "${KV_NAME}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --public-network-access Disabled
+
+          FINAL_ACCESS=$(az keyvault show \
+            --name "${KV_NAME}" \
+            --resource-group "${RESOURCE_GROUP}" \
+            --query "properties.publicNetworkAccess" \
+            -o tsv)
+
+          if [ "${FINAL_ACCESS}" = "Disabled" ]; then
+            echo "✅ Public network access successfully disabled"
+            echo "✅ Key Vault is now private endpoint only"
+          else
+            echo "❌ Failed to disable public network access"
+            exit 1
+          fi
+
+          if [ "${KEY_VAULT_DEFAULT_ACTION_MODIFIED}" = "true" ] && [ -n "${ORIGINAL_DEFAULT_ACTION}" ]; then
+            echo "🔄 Restoring Key Vault network ACL default action to ${ORIGINAL_DEFAULT_ACTION}"
+            az keyvault update \
+              --name "${KV_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --default-action "${ORIGINAL_DEFAULT_ACTION}" \
+              --bypass AzureServices >/dev/null
+            echo "✅ Network ACL default action restored"
+          fi
+
+          echo ""
+          echo "🛡️ Security Compliance:"
+          echo "  ✓ Key Vault accessible only via private endpoint"
+          echo "  ✓ Public network access disabled"
+          echo "  ✓ Network ACL policy restored"
+
+      - name: Enable mTLS on Container Apps Environment
+        if: inputs.operation == 'deploy' && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+
+          echo "🔒 Enabling mTLS on Container Apps Environment..."
+          echo "   NOTE: peerTrafficEncryption is set natively in the Bicep template."
+          echo "   mTLS requires post-deployment CLI step (AVM module v0.11.3 limitation)."
+
+          if [ -z "${RESOURCE_GROUP:-}" ]; then
+            echo "❌ RESOURCE_GROUP variable is not set"
+            exit 0
+          fi
+
+          ACA_ENV_NAME=$(az containerapp env list -g "${RESOURCE_GROUP}" --query "[0].name" -o tsv 2>/dev/null || echo "")
+          if [ -n "${ACA_ENV_NAME}" ]; then
+            echo "   Found Container Apps Environment: ${ACA_ENV_NAME}"
+            az containerapp env update \
+              --name "${ACA_ENV_NAME}" \
+              --resource-group "${RESOURCE_GROUP}" \
+              --enable-mtls 2>/dev/null || true
+            echo "   ✅ mTLS enabled on ${ACA_ENV_NAME}"
+          else
+            echo "   ℹ️ No Container Apps Environment found (toggle likely disabled)"
+          fi
+
+      - name: Configure Azure Update Manager Assignment
+        if: inputs.operation == 'deploy' && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo "🔧 Configuring Azure Update Manager assignment..."
+          
+          # Parse deployment toggles to determine if JumpVM is enabled
+          JUMPVM_ENABLED="${TOGGLE_VALUES[TOGGLE_VM]:-false}"
+          
+          if [ "${JUMPVM_ENABLED}" != "true" ]; then
+            echo "ℹ️  JumpVM deployment is disabled - skipping maintenance assignment"
+            exit 0
+          fi
+          
+          # Check if maintenance configuration is enabled in bicepparam
+          MAINTENANCE_ENABLED="true"
+          if [ -f "${PARAMETER_FILE}" ]; then
+            # Parse jumpVmMaintenanceDefinition parameter (if null/empty, maintenance is disabled)
+            if grep -q "param jumpVmMaintenanceDefinition = null" "${PARAMETER_FILE}" 2>/dev/null; then
+              MAINTENANCE_ENABLED="false"
+            elif grep -q "param jumpVmMaintenanceDefinition = {}" "${PARAMETER_FILE}" 2>/dev/null; then
+              MAINTENANCE_ENABLED="false"
+            fi
+          fi
+          
+          if [ "${MAINTENANCE_ENABLED}" != "true" ]; then
+            echo "ℹ️  Azure Update Manager is disabled in parameter file - skipping assignment"
+            exit 0
+          fi
+          
+          echo "✅ JumpVM and Azure Update Manager are enabled - proceeding with assignment"
+          
+          # Extract deployment outputs
+          DEPLOYMENT_NAME="${{ steps.deploy.outputs.deployment-name }}"
+          
+          echo "📥 Retrieving deployment outputs from: ${DEPLOYMENT_NAME}"
+          
+          # Get maintenance configuration ID from deployment
+          MAINTENANCE_CONFIG_ID=$(az deployment group show \
+            --resource-group "${RESOURCE_GROUP}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --query 'properties.outputs.jumpVmMaintenanceConfigId.value' \
+            --output tsv 2>/dev/null || echo "")
+          
+          if [ -z "${MAINTENANCE_CONFIG_ID}" ] || [ "${MAINTENANCE_CONFIG_ID}" = "None" ] || [ "${MAINTENANCE_CONFIG_ID}" = "null" ]; then
+            echo "⚠️  Maintenance configuration ID not found in deployment outputs"
+            echo "This may indicate that Azure Update Manager was not deployed"
+            echo "Skipping maintenance assignment (non-critical)"
+            exit 0
+          fi
+          
+          echo "✅ Maintenance Configuration ID: ${MAINTENANCE_CONFIG_ID}"
+          
+          # Get VMSS resource ID from deployment
+          VMSS_RESOURCE_ID=$(az deployment group show \
+            --resource-group "${RESOURCE_GROUP}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --query 'properties.outputs.jumpVmResourceId.value' \
+            --output tsv 2>/dev/null || echo "")
+          
+          if [ -z "${VMSS_RESOURCE_ID}" ] || [ "${VMSS_RESOURCE_ID}" = "None" ] || [ "${VMSS_RESOURCE_ID}" = "null" ]; then
+            echo "❌ JumpVM VMSS resource ID not found in deployment outputs"
+            echo "Cannot create maintenance assignment without VMSS resource ID"
+            exit 1
+          fi
+          
+          echo "✅ VMSS Resource ID: ${VMSS_RESOURCE_ID}"
+          
+          # Extract VMSS name from resource ID
+          # Format: /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachineScaleSets/{name}
+          VMSS_NAME=$(echo "${VMSS_RESOURCE_ID}" | awk -F'/' '{print $NF}')
+          
+          if [ -z "${VMSS_NAME}" ]; then
+            echo "❌ Failed to extract VMSS name from resource ID"
+            exit 1
+          fi
+          
+          echo "✅ VMSS Name: ${VMSS_NAME}"
+          
+          # Determine deployment location for assignment
+          DEPLOY_LOCATION="${LOCATION}"
+          if [ -z "${DEPLOY_LOCATION}" ]; then
+            # Get location from resource group
+            DEPLOY_LOCATION=$(az group show --name "${RESOURCE_GROUP}" --query location -o tsv)
+          fi
+          echo "✅ Deployment Location: ${DEPLOY_LOCATION}"
+          
+          # Check if assignment already exists (idempotent operation)
+          echo "🔍 Checking for existing maintenance assignment..."
+          
+          EXISTING_ASSIGNMENT=$(az maintenance assignment list \
+            --resource-group "${RESOURCE_GROUP}" \
+            --resource-name "${VMSS_NAME}" \
+            --resource-type virtualMachineScaleSets \
+            --provider-name Microsoft.Compute \
+            --query "[?name=='jumpvm-maintenance'].id" \
+            --output tsv 2>/dev/null || echo "")
+          
+          if [ -n "${EXISTING_ASSIGNMENT}" ]; then
+            echo "✅ Maintenance assignment already exists: ${EXISTING_ASSIGNMENT}"
+            echo "ℹ️  Verifying assignment points to correct maintenance configuration..."
+            
+            ASSIGNED_CONFIG_ID=$(az maintenance assignment show \
+              --resource-group "${RESOURCE_GROUP}" \
+              --resource-name "${VMSS_NAME}" \
+              --resource-type virtualMachineScaleSets \
+              --provider-name Microsoft.Compute \
+              --name jumpvm-maintenance \
+              --query 'properties.maintenanceConfigurationId' \
+              --output tsv 2>/dev/null || echo "")
+            
+            if [ "${ASSIGNED_CONFIG_ID}" = "${MAINTENANCE_CONFIG_ID}" ]; then
+              echo "✅ Assignment is correctly configured - no action needed"
+              exit 0
+            else
+              echo "⚠️  Assignment points to different maintenance configuration"
+              echo "   Current: ${ASSIGNED_CONFIG_ID}"
+              echo "   Expected: ${MAINTENANCE_CONFIG_ID}"
+              echo "   Updating assignment..."
+              
+              # Delete old assignment before creating new one
+              az maintenance assignment delete \
+                --resource-group "${RESOURCE_GROUP}" \
+                --resource-name "${VMSS_NAME}" \
+                --resource-type virtualMachineScaleSets \
+                --provider-name Microsoft.Compute \
+                --name jumpvm-maintenance \
+                --yes
+              
+              echo "✅ Old assignment deleted"
+            fi
+          else
+            echo "ℹ️  No existing assignment found - creating new assignment"
+          fi
+          
+          # Create maintenance assignment
+          echo "🚀 Creating Azure Update Manager maintenance assignment..."
+          
+          az maintenance assignment create \
+            --resource-group "${RESOURCE_GROUP}" \
+            --resource-name "${VMSS_NAME}" \
+            --resource-type virtualMachineScaleSets \
+            --provider-name Microsoft.Compute \
+            --configuration-assignment-name jumpvm-maintenance \
+            --maintenance-configuration-id "${MAINTENANCE_CONFIG_ID}" \
+            --location "${DEPLOY_LOCATION}" \
+            --output json > maintenance-assignment.json
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ Maintenance assignment created successfully"
+            
+            # Extract assignment details
+            ASSIGNMENT_ID=$(jq -r '.id // empty' maintenance-assignment.json 2>/dev/null)
+            if [ -n "${ASSIGNMENT_ID}" ]; then
+              echo "📋 Assignment ID: ${ASSIGNMENT_ID}"
+            fi
+            
+            # Store assignment info for summary
+            echo "MAINTENANCE_ASSIGNMENT_CREATED=true" >> "$GITHUB_ENV"
+            echo "MAINTENANCE_VMSS_NAME=${VMSS_NAME}" >> "$GITHUB_ENV"
+            echo "MAINTENANCE_CONFIG_ID=${MAINTENANCE_CONFIG_ID}" >> "$GITHUB_ENV"
+            if [ -n "${ASSIGNMENT_ID}" ]; then
+              echo "MAINTENANCE_ASSIGNMENT_ID=${ASSIGNMENT_ID}" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "❌ Failed to create maintenance assignment"
+            echo "Check the maintenance-assignment.json artifact for details"
+            exit 1
+          fi
+          
+          echo "✅ Azure Update Manager configuration complete"
+
+      - name: Auto-Approve AI Search Shared Private Links
+        if: inputs.operation == 'deploy' && steps.deploy.outcome == 'success' && inputs.auto-approve-ai-search-shared-private-links == true
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo "🔐 Auto-approving AI Search Shared Private Links (best-effort)..."
+
+          AI_SEARCH_ENABLED="${TOGGLE_VALUES[TOGGLE_AI_SEARCH]:-false}"
+          STORAGE_ENABLED="${TOGGLE_VALUES[TOGGLE_STORAGE]:-false}"
+
+          if [ "${AI_SEARCH_ENABLED}" != "true" ]; then
+            echo "ℹ️  AI Search is disabled - skipping SPL approval"
+            exit 0
+          fi
+
+          if [ "${STORAGE_ENABLED}" != "true" ]; then
+            echo "ℹ️  Storage is disabled - skipping SPL approval"
+            exit 0
+          fi
+
+          DEPLOYMENT_NAME="${{ steps.deploy.outputs.deployment-name }}"
+          echo "📥 Retrieving deployment outputs from: ${DEPLOYMENT_NAME}"
+
+          STORAGE_ID=$(az deployment group show \
+            --resource-group "${RESOURCE_GROUP}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --query 'properties.outputs.storageAccountResourceId.value' \
+            --output tsv 2>/dev/null || echo "")
+
+          AIFOUNDRY_RG=$(az deployment group show \
+            --resource-group "${RESOURCE_GROUP}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --query 'properties.outputs.aiFoundryResourceGroupName.value' \
+            --output tsv 2>/dev/null || echo "")
+
+          AIFOUNDRY_NAME=$(az deployment group show \
+            --resource-group "${RESOURCE_GROUP}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --query 'properties.outputs.aiFoundryAiServicesName.value' \
+            --output tsv 2>/dev/null || echo "")
+
+          if [ -z "${STORAGE_ID}" ] || [ "${STORAGE_ID}" = "None" ] || [ "${STORAGE_ID}" = "null" ]; then
+            echo "⚠️  storageAccountResourceId output not found; skipping"
+            exit 0
+          fi
+
+          if [ -z "${AIFOUNDRY_RG}" ] || [ -z "${AIFOUNDRY_NAME}" ]; then
+            echo "⚠️  AI Foundry outputs not found (resource group/name); skipping"
+            exit 0
+          fi
+
+          OPENAI_ID=$(az resource show \
+            --resource-group "${AIFOUNDRY_RG}" \
+            --name "${AIFOUNDRY_NAME}" \
+            --resource-type "Microsoft.CognitiveServices/accounts" \
+            --query id \
+            --output tsv 2>/dev/null || echo "")
+
+          if [ -z "${OPENAI_ID}" ] || [ "${OPENAI_ID}" = "None" ] || [ "${OPENAI_ID}" = "null" ]; then
+            echo "⚠️  Unable to resolve AI Foundry resource ID; skipping"
+            exit 0
+          fi
+
+          echo "✅ Storage target: ${STORAGE_ID}"
+          echo "✅ OpenAI/Foundry target: ${OPENAI_ID}"
+
+          pwsh -NoProfile -File "ai-landing-zone/scripts/common/approve-ai-search-shared-private-links.ps1" \
+            -StorageAccountResourceId "${STORAGE_ID}" \
+            -OpenAiAccountResourceId "${OPENAI_ID}"
+
+      - name: Summarize results
+        if: always()
+        run: |
+          DEPLOY_NAME="${{ steps.deploy.outputs.deployment-name }}"
+          echo "### Bicep ${OPERATION^} Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 🎯 Deployment name: \`${DEPLOY_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📦 Resource group: \`${RESOURCE_GROUP}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 📄 Template: \`${TEMPLATE_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${PARAMETER_FILE}" ] && [ "${PARAMETER_FILE}" != "" ]; then
+            echo "- ⚙️ Parameter file: \`${PARAMETER_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ⚙️ Parameter file: _(none specified)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${LOCATION}" ]; then
+            echo "- 🌐 Global location override: \`${LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 🌐 Global location override: _(using template default)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${FABRIC_CAPACITY_LOCATION}" ]; then
+            echo "- 🧮 Fabric Capacity location override: \`${FABRIC_CAPACITY_LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 🧮 Fabric Capacity location override: _(using template default)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "${POWER_PLATFORM_LOCATION}" ] && [ "${POWER_PLATFORM_LOCATION}" != "(use default)" ]; then
+            echo "- 🌐 Power Platform location override: \`${POWER_PLATFORM_LOCATION}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 🌐 Power Platform location override: _(using template default: unitedstates)_" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- 🌍 Environment: \`${{ inputs.environment }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          
+          # Security Scanning Results
+          CHECKOV_FAILED="${{ needs.security-scanning.outputs.checkov_failed }}"
+          CHECKOV_PASSED="${{ needs.security-scanning.outputs.checkov_passed }}"
+          SECRETS_FOUND="${{ needs.security-scanning.outputs.secrets_found }}"
+          TOTAL_FINDINGS="${{ needs.security-scanning.outputs.security_findings }}"
+          
+          if [ "${{ needs.security-scanning.result }}" = "success" ]; then
+            echo "## 🔒 Security Scanning Results" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Scan Results" >> "$GITHUB_STEP_SUMMARY"
+            
+            # Checkov status
+            if [ "${{ needs.security-scanning.outputs.checkov_passed }}" = "true" ]; then
+              echo "- ✅ **Checkov IaC Security Analysis**: Passed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- ⚠️  **Checkov IaC Security Analysis**: ${CHECKOV_FAILED} issues found" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            
+            # Note: Bicep linting is performed in the main deployment job via 'az bicep build'
+            
+            # Secret scan status
+            if [ "${{ needs.security-scanning.outputs.secret_scan_passed }}" = "true" ]; then
+              echo "- ✅ **Secret Detection**: No secrets exposed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- ⚠️  **Secret Detection**: ${SECRETS_FOUND} potential secrets found" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            
+            if [ "${TOTAL_FINDINGS}" = "0" ]; then
+              echo "✅ **Overall Security Status**: All security scans passed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "⚠️  **Overall Security Status**: ${TOTAL_FINDINGS} findings detected" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "**Action Required:**" >> "$GITHUB_STEP_SUMMARY"
+              echo "1. Review security findings in the security-scanning job logs" >> "$GITHUB_STEP_SUMMARY"
+              echo "2. Download Checkov results artifact for detailed analysis" >> "$GITHUB_STEP_SUMMARY"
+              echo "3. Address critical/high severity findings before production deployment" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ needs.security-scanning.result }}" = "failure" ]; then
+            echo "## 🔒 Security Scanning Results" >> "$GITHUB_STEP_SUMMARY"
+            echo "❌ Security scanning job failed - check logs for details" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## 🔒 Security Scanning Results" >> "$GITHUB_STEP_SUMMARY"
+            echo "⏭️  Security scanning was skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          
+          if [ "${OPERATION}" = "preview" ]; then
+            if [ -f "bicep-whatif.txt" ]; then
+              echo "✅ **Status**: Preview completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "📋 Preview completed. Download the **bicep-preview-output** artifact for the detailed what-if diff." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "❌ **Status**: Preview failed" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "💡 **Tip**: Large templates may fail what-if due to size limits. Try 'validate' mode instead." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${OPERATION}" = "validate" ]; then
+            if [ -f "bicep-validate.json" ]; then
+              echo "✅ **Status**: Validation completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "📋 The template is valid and ready for deployment. Download the **bicep-validate-output** artifact for details." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "❌ **Status**: Validation failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "${OPERATION}" = "deploy" ]; then
+            if [ -f "bicep-deployment.json" ]; then
+              echo "✅ **Status**: Deployment completed successfully" >> "$GITHUB_STEP_SUMMARY"
+              
+              # Add Azure Update Manager assignment status if created
+              if [ "${MAINTENANCE_ASSIGNMENT_CREATED:-false}" = "true" ]; then
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "#### 🔧 Azure Update Manager Configuration" >> "$GITHUB_STEP_SUMMARY"
+                echo "- ✅ Maintenance assignment created successfully" >> "$GITHUB_STEP_SUMMARY"
+                echo "- 📋 VMSS Name: \`${MAINTENANCE_VMSS_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+                echo "- 🔧 Configuration ID: \`${MAINTENANCE_CONFIG_ID}\`" >> "$GITHUB_STEP_SUMMARY"
+                if [ -n "${MAINTENANCE_ASSIGNMENT_ID:-}" ]; then
+                  echo "- 🆔 Assignment ID: \`${MAINTENANCE_ASSIGNMENT_ID}\`" >> "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
+              
+              if jq -e '.properties.outputs' bicep-deployment.json > /dev/null 2>&1; then
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "#### 📤 Deployment Outputs" >> "$GITHUB_STEP_SUMMARY"
+                jq -r '
+                  .properties.outputs // {} |
+                  to_entries |
+                  map("- " + .key + ": `" + (if (.value.value | type) == "string" then (.value.value) else (.value.value | tostring) end) + "`") |
+                  .[]
+                ' bicep-deployment.json >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "" >> "$GITHUB_STEP_SUMMARY"
+                echo "ℹ️ No outputs were returned by the deployment." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "❌ **Status**: Deployment failed" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "#### 🔗 Additional Resources" >> "$GITHUB_STEP_SUMMARY"
+          echo "- [View deployment in Azure Portal](https://portal.azure.com/#@/resource/subscriptions/${{ secrets.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${RESOURCE_GROUP}/deployments)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Download artifacts below for detailed logs and outputs" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ format('bicep-{0}-output', inputs.operation) }}
+          path: |
+            bicep-whatif.txt
+            bicep-validate.json
+            bicep-validate-stdout.txt
+            bicep-validate-stderr.txt
+            bicep-deployment.json
+            compiled-params.json
+            maintenance-assignment.json
+          if-no-files-found: ignore

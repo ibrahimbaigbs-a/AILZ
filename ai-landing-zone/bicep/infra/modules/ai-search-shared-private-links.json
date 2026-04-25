@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "4949543751190475936"
+    }
+  },
+  "parameters": {
+    "searchServiceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Name of the Azure AI Search service that will own the shared private link resources."
+      }
+    },
+    "storageAccountResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Resource ID of the target Storage Account to link (groupId: blob)."
+      }
+    },
+    "openAiAccountResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Resource ID of the target AI Foundry / OpenAI account to link (groupId: openai_account)."
+      }
+    }
+  },
+  "variables": {
+    "storageTargetReady": "[not(empty(parameters('storageAccountResourceId')))]",
+    "openAiTargetReady": "[not(empty(parameters('openAiAccountResourceId')))]",
+    "storageSplName": "[format('spl-blob-{0}', substring(uniqueString(parameters('searchServiceName'), parameters('storageAccountResourceId')), 0, 6))]",
+    "openAiSplName": "[format('spl-openai-{0}', substring(uniqueString(parameters('searchServiceName'), parameters('openAiAccountResourceId')), 0, 6))]"
+  },
+  "resources": [
+    {
+      "condition": "[variables('storageTargetReady')]",
+      "type": "Microsoft.Search/searchServices/sharedPrivateLinkResources",
+      "apiVersion": "2025-05-01",
+      "name": "[format('{0}/{1}', parameters('searchServiceName'), variables('storageSplName'))]",
+      "properties": {
+        "privateLinkResourceId": "[parameters('storageAccountResourceId')]",
+        "groupId": "blob",
+        "requestMessage": "AI Landing Zone: allow Azure AI Search access to Storage Blob via shared private link."
+      }
+    },
+    {
+      "condition": "[variables('openAiTargetReady')]",
+      "type": "Microsoft.Search/searchServices/sharedPrivateLinkResources",
+      "apiVersion": "2025-05-01",
+      "name": "[format('{0}/{1}', parameters('searchServiceName'), variables('openAiSplName'))]",
+      "properties": {
+        "privateLinkResourceId": "[parameters('openAiAccountResourceId')]",
+        "groupId": "openai_account",
+        "requestMessage": "AI Landing Zone: allow Azure AI Search access to AI Foundry OpenAI account via shared private link."
+      }
+    }
+  ]
+}

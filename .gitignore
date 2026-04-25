@@ -1,0 +1,56 @@
+# Build outputs
+**/main.json
+
+# Terraform
+**/.terraform/
+**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Large binaries
+**/*.exe
+**/terraform.exe
+**/terraform-docs.exe
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+ai-landing-zone/certs/*.pem
+ai-landing-zone/certs/*.private-key*
+
+# MacOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*.DS_Store
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+# Thumbnails
+._thumbs.db
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "deployToggles": {
+      "value": {
+        "virtualNetwork": true,
+        "logAnalytics": true,
+        "diagnosticSettings": false,
+        "keyVault": true,
+        "storageAccount": true,
+        "searchService": true,
+        "privateDnsZones": true,
+        "createDnsVnetLinks": true,
+        "privateEndpoints": true,
+        "windows365": true,
+        "appInsights": true,
+        "aiFoundry": true,
+        "aiFoundryRbac": true,
+        "bingGrounding": false,
+        "cosmosDb": true,
+        "containerAppsEnvironment": true,
+        "containerRegistry": true,
+        "appConfiguration": true,
+        "networkSecurityGroups": true,
+        "jumpVm": true,
+        "buildVm": false,
+        "bastion": true,
+        "bastionNsg": true,
+        "jumpboxNsg": true,
+        "devopsBuildAgentsNsg": false,
+        "updateManager": true,
+        "firewall": true,
+        "firewallPolicy": true,
+        "routeTable": true,
+        "applicationGateway": false,
+        "applicationGatewayNsg": false,
+        "applicationGatewayPublicIp": false,
+        "wafPolicy": false,
+        "apiManagement": false,
+        "apiManagementNsg": false,
+        "botService": true,
+        "fabricCapacity": false,
+        "logicAppsWorkflowStandard": false
+      }
+    },
+    "location": {
+      "value": "eastus2"
+    },
+    "primaryVNetAddressSpace": {
+      "value": "10.203.0.0/16"
+    },
+    "subnetAddressPrefixes": {
+      "value": {
+        "agentSubnet": "10.203.0.0/27",
+        "privateEndpointSubnet": "10.203.0.32/27",
+        "bastionSubnet": "10.203.0.64/26",
+        "firewallSubnet": "10.203.0.128/26",
+        "appGatewaySubnet": "10.203.0.192/27",
+        "apimSubnet": "10.203.0.224/27",
+        "jumpboxSubnet": "10.203.96.0/20",
+        "acaEnvironmentSubnet": "10.203.128.0/23",
+        "devopsAgentsSubnet": "10.203.1.32/27",
+        "fabricIntegrationSubnet": "10.203.1.96/27",
+        "windows365Subnet": "10.203.112.0/20"
+      }
+    },
+    "deployAmplsPrivateEndpointSubnet": {
+      "value": true
+    },
+    "amplsPrivateEndpointSubnetAddressPrefix": {
+      "value": "10.203.1.64/27"
+    },
+    "namingConfiguration": {
+      "value": {
+        "global": {
+          "workload": "ailz",
+          "environment": "test",
+          "version": "",
+          "instance": "001",
+          "separator": "-",
+          "suffix": "",
+          "prefix": "",
+          "forceLowercase": true
+        },
+        "resources": {
+          "keyVault": {
+            "name": ""
+          },
+          "appConfiguration": {
+            "name": ""
+          },
+          "apiManagement": {
+            "name": ""
+          },
+          "storageAccount": {
+            "name": ""
+          },
+          "jumpVm": {
+            "name": ""
+          },
+          "buildVm": {
+            "name": ""
+          },
+          "aiFoundry": {
+            "useRandomSuffix": true
+          }
+        }
+      }
+    },
+    "softDeleteSuffixVersion": {
+      "value": "v1"
+    },
+    "tags": {
+      "value": {
+        "Environment": "Test",
+        "Agent": "All",
+        "Owner": "POD 4",
+        "Workstream": "All",
+        "Version": "0.1",
+        "DeploymentMethod": "Bicep"
+      }
+    }
+  }
+}

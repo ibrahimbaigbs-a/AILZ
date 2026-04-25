@@ -1,0 +1,113 @@
+# ============================================================================
+# Branch Protection Policy - AI First Delivery Program
+# ============================================================================
+# This policy enforces a standardized branching strategy across all 
+# individual agent/application repositories to ensure consistency, 
+# quality, and traceability.
+#
+# Branch Hierarchy:
+#   main (production)
+#    └── dev (integration)
+#         └── feature-<feature-name> (major feature development)
+#              └── <user>-<work-item> (individual developer work)
+# ============================================================================
+
+name: ai_first_branching_strategy
+description: Standardized branch protection policy for AI First Delivery program
+resource: repository
+where: 
+  - repository.isProduction
+configuration:
+  branchProtectionRules:
+  
+  # ==========================================================================
+  # Main Branch (Production)
+  # ==========================================================================
+  # Purpose: Production-ready code, source of truth for deployments
+  # Merge Policy: Only from dev branch, merge commit strategy
+  # Tagging: Semantic versioning required (v<major>.<minor>.<patch>)
+  # ==========================================================================
+  - branchNamePattern: "main"
+    # Require pull request reviews (minimum 1 approver)
+    requiredApprovingReviewsCount: 1
+    requireLastPushApproval: true
+    
+    # Do not allow force pushes
+    allowsForcePushes: false
+    
+    # Do not allow deletions
+    allowsDeletions: false
+
+  # ==========================================================================
+  # Dev Branch (Integration)
+  # ==========================================================================
+  # Purpose: Integration branch for active development, staging for production
+  # Base: main
+  # Merge Policy: From feature-* branches, squash and merge strategy
+  # Promotion: To main after Testing & Validation stage complete
+  # ==========================================================================
+  - branchNamePattern: "dev"
+    # Require pull request reviews (minimum 1 approver)
+    requiredApprovingReviewsCount: 1
+    requireLastPushApproval: true
+    
+    # Do not allow force pushes
+    allowsForcePushes: false
+    
+    # Do not allow deletions
+    allowsDeletions: false
+
+  # ==========================================================================
+  # Feature Branches (feature-*)
+  # ==========================================================================
+  # Purpose: Isolate major features/epics, enable parallel development
+  # Naming: feature-<feature-name> (kebab-case)
+  # Base: dev
+  # Merge Policy: From <user>-<work-item> branches, squash or rebase
+  # Examples: feature-user-authentication, feature-rag-integration
+  # ==========================================================================
+  - branchNamePattern: "feature-*"
+    # No required approvers for feature branch PRs
+    requiredApprovingReviewsCount: 0
+    requireLastPushApproval: false
+    
+    # Do not allow deletions (until merged)
+    allowsDeletions: false
+    
+    # Allow force pushes (for rebasing during development)
+    allowsForcePushes: false
+
+  # ==========================================================================
+  # Individual Developer Branches (<user>-<work-item>)
+  # ==========================================================================
+  # Purpose: Individual task/work item development
+  # Naming: <user>-<work-item> (e.g., jsmith-1234, alee-fix-auth-bug)
+  # Base: feature-<feature-name>
+  # Merge Policy: PR to feature branch, squash and merge
+  # Lifecycle: Created per task, deleted after merge
+  # ==========================================================================
+  # Note: No explicit protection rules for individual developer branches
+  # Developers have full control over their workspace branches
+  # Protection is enforced at merge time via feature branch rules
+
+# ============================================================================
+# Semantic Versioning Rules (for main branch tags)
+# ============================================================================
+# MAJOR (v2.0.0): Breaking changes requiring user integration updates
+# MINOR (v1.1.0): New features, backward compatible
+# PATCH (v1.0.1): Bug fixes, security patches, backward compatible
+#
+# Pre-release tags:
+#   Alpha:    v1.0.0-alpha.1 (early testing, unstable)
+#   Beta:     v1.0.0-beta.1 (feature complete, testing)
+#   RC:       v1.0.0-rc.1 (final testing before production)
+# ============================================================================
+
+# ============================================================================
+# Merge Strategy Guidelines
+# ============================================================================
+# main branch:     Merge commit (preserves full history)
+# dev branch:      Squash and merge (clean history per feature)
+# feature-* branch: Squash/rebase and merge (team preference)
+# <user>-* branch: Squash and merge (clean commit history)
+# ============================================================================

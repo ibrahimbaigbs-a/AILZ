@@ -1,0 +1,55 @@
+{
+  "location": "eastus",
+  "resource_group_name": "rg-ai-landing-zone-tf-int-000",
+  "enable_telemetry": false,
+  "flag_platform_landing_zone": true,
+  "vnet_definition": {
+    "address_space": "10.200.0.0/16"
+  },
+  "app_gateway_definition": {
+    "deploy": false,
+    "backend_address_pools": {},
+    "backend_http_settings": {},
+    "frontend_ports": {},
+    "http_listeners": {},
+    "request_routing_rules": {}
+  },
+  "apim_definition": {
+    "deploy": false,
+    "publisher_email": "DoNotReply@exampleEmail.com",
+    "publisher_name": "Azure API Management"
+  },
+  "bastion_definition": {
+    "deploy": false
+  },
+  "buildvm_definition": {
+    "deploy": false
+  },
+  "jumpvm_definition": {
+    "deploy": false
+  },
+  "container_app_environment_definition": {
+    "deploy": false
+  },
+  "genai_app_configuration_definition": {
+    "deploy": false
+  },
+  "genai_container_registry_definition": {
+    "deploy": false
+  },
+  "bot_service_definition": {
+    "deploy": false
+  },
+  "genai_cosmosdb_definition": {
+    "deploy": false
+  },
+  "genai_storage_account_definition": {
+    "deploy": false
+  },
+  "ks_ai_search_definition": {
+    "deploy": false
+  },
+  "ks_bing_grounding_definition": {
+    "deploy": false
+  }
+}

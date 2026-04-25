@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "projectName": {
+      "value": "hello-world-agent"
+    },
+    "environment": {
+      "value": "test"
+    },
+    "location": {
+      "value": "westus2"
+    },
+    "securityGroupObjectId": {
+      "value": "YOUR_SECURITY_GROUP_OBJECT_ID"
+    },
+    "existingCosmosDbAccountName": {
+      "value": ""
+    },
+    "existingCosmosDbResourceGroup": {
+      "value": ""
+    },
+    "tags": {
+      "value": {
+        "Environment": "test",
+        "Project": "hello-world-agent",
+        "ManagedBy": "Bicep",
+        "CreatedDate": "2025-01-01",
+        "Owner": "QA Team"
+      }
+    }
+  }
+}

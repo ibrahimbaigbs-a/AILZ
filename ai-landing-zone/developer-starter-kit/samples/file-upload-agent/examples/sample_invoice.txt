@@ -1,0 +1,76 @@
+INVOICE
+
+Acme Corporation
+123 Business Street
+Seattle, WA 98101
+Phone: (555) 123-4567
+Email: billing@acmecorp.com
+Website: www.acmecorp.com
+
+BILL TO:
+Contoso Ltd.
+456 Enterprise Avenue
+Redmond, WA 98052
+
+INVOICE NUMBER: INV-2024-001234
+INVOICE DATE: November 15, 2024
+DUE DATE: December 15, 2024 (Net 30)
+PURCHASE ORDER: PO-45678
+
+-----------------------------------------------------------
+
+DESCRIPTION                          QTY    RATE      AMOUNT
+-----------------------------------------------------------
+Azure AI Foundry Consulting          40    $200.00   $8,000.00
+  Professional services for AI
+  agent development and deployment
+
+Cloud Architecture Review             20    $250.00   $5,000.00
+  Infrastructure assessment and
+  optimization recommendations
+
+Developer Training (3 days)           24    $150.00   $3,600.00
+  Hands-on training for AI agent
+  framework and best practices
+
+Azure Resource Management             10    $180.00   $1,800.00
+  Setup and configuration of
+  Azure AI services
+
+-----------------------------------------------------------
+
+                                   SUBTOTAL:  $18,400.00
+                               TAX (10.1%):   $1,858.40
+                                      TOTAL:  $20,258.40
+
+-----------------------------------------------------------
+
+PAYMENT TERMS:
+- Net 30 days from invoice date
+- Payment due by December 15, 2024
+- Late payments subject to 1.5% monthly interest
+
+PAYMENT METHODS:
+- Wire Transfer: Account #12345678, Routing #987654321
+- ACH: Available upon request
+- Check: Payable to "Acme Corporation"
+
+NOTES:
+Thank you for your business! This invoice covers professional
+services rendered during October 2024. All services were
+completed to specification and approved by project manager.
+
+For questions regarding this invoice, please contact:
+Jane Smith, Accounts Receivable
+Email: jane.smith@acmecorp.com
+Phone: (555) 123-4567 ext. 890
+
+-----------------------------------------------------------
+
+TERMS & CONDITIONS:
+1. Payment is due within 30 days of invoice date
+2. Overdue accounts subject to collection fees
+3. Services provided under Master Service Agreement dated 01/15/2024
+4. Disputes must be raised within 15 days of invoice date
+
+Thank you for choosing Acme Corporation!

@@ -1,0 +1,159 @@
+PROFESSIONAL SERVICES AGREEMENT
+
+This Professional Services Agreement ("Agreement") is entered into as of January 15, 2024 ("Effective Date"), by and between:
+
+PROVIDER:
+Acme Corporation
+123 Business Street
+Seattle, WA 98101
+Tax ID: 12-3456789
+
+CLIENT:
+Contoso Ltd.
+456 Enterprise Avenue
+Redmond, WA 98052
+Tax ID: 98-7654321
+
+RECITALS
+
+WHEREAS, Provider is engaged in the business of providing professional consulting services related to cloud computing, artificial intelligence, and software development; and
+
+WHEREAS, Client desires to retain Provider to perform certain professional services as described herein;
+
+NOW, THEREFORE, in consideration of the mutual covenants and agreements contained herein, the parties agree as follows:
+
+1. SCOPE OF SERVICES
+
+Provider agrees to perform the following services ("Services") for Client:
+
+a) Azure AI Agent Development
+   - Design and implement custom AI agents using Azure AI Foundry
+   - Develop multi-agent orchestration patterns
+   - Integrate with existing Azure infrastructure
+
+b) Cloud Architecture Consulting
+   - Review and optimize Azure resource configurations
+   - Design scalable and secure architecture patterns
+   - Provide best practices guidance
+
+c) Developer Training and Enablement
+   - Conduct hands-on training sessions
+   - Provide documentation and knowledge transfer
+   - Offer ongoing technical support
+
+d) Project Management
+   - Weekly status reporting
+   - Risk assessment and mitigation
+   - Quality assurance and testing
+
+2. TERM AND TERMINATION
+
+2.1 Term: This Agreement shall commence on the Effective Date and continue for a period of twelve (12) months, unless terminated earlier in accordance with this Section 2.
+
+2.2 Termination for Convenience: Either party may terminate this Agreement for any reason upon thirty (30) days written notice to the other party.
+
+2.3 Termination for Cause: Either party may terminate this Agreement immediately upon written notice if the other party:
+   a) Materially breaches this Agreement and fails to cure within fifteen (15) days
+   b) Becomes insolvent or subject to bankruptcy proceedings
+   c) Ceases business operations
+
+2.4 Effect of Termination: Upon termination, Client shall pay for all Services performed through the termination date.
+
+3. COMPENSATION
+
+3.1 Fees: Client agrees to pay Provider according to the following rate structure:
+
+   - Senior Consultant: $250.00 per hour
+   - Consultant: $200.00 per hour
+   - Developer: $150.00 per hour
+   - Project Manager: $180.00 per hour
+
+3.2 Payment Terms: Provider shall invoice Client monthly for Services performed. Payment is due within thirty (30) days of invoice date. Late payments shall accrue interest at 1.5% per month.
+
+3.3 Expenses: Client shall reimburse Provider for reasonable out-of-pocket expenses incurred in connection with the Services, including travel, lodging, and materials, provided such expenses are pre-approved in writing.
+
+4. INTELLECTUAL PROPERTY
+
+4.1 Work Product: All deliverables, code, documentation, and other work product created by Provider under this Agreement ("Work Product") shall be owned by Client upon full payment.
+
+4.2 Provider Tools: Provider retains all rights to its pre-existing tools, frameworks, methodologies, and general knowledge ("Provider Tools"). Client receives a non-exclusive license to use Provider Tools incorporated into Work Product.
+
+4.3 Third-Party Components: Work Product may include third-party open source components subject to their respective licenses.
+
+5. CONFIDENTIALITY
+
+5.1 Definition: "Confidential Information" means any non-public information disclosed by either party, including business plans, technical data, customer information, and financial records.
+
+5.2 Obligations: Each party agrees to:
+   a) Maintain confidentiality of the other party's Confidential Information
+   b) Use Confidential Information only for purposes of this Agreement
+   c) Limit disclosure to employees with a need to know
+   d) Return or destroy Confidential Information upon termination
+
+5.3 Exceptions: Confidential Information does not include information that:
+   a) Is publicly available through no fault of receiving party
+   b) Was rightfully possessed prior to disclosure
+   c) Is independently developed without use of Confidential Information
+   d) Must be disclosed pursuant to legal requirement
+
+6. WARRANTIES AND DISCLAIMERS
+
+6.1 Provider Warranties: Provider warrants that:
+   a) Services will be performed in a professional and workmanlike manner
+   b) Work Product will be free from defects for ninety (90) days
+   c) Provider has authority to enter into this Agreement
+
+6.2 Client Warranties: Client warrants that:
+   a) Client has authority to enter into this Agreement
+   b) Client owns or has rights to all materials provided to Provider
+   c) Client's use of Services will comply with applicable laws
+
+6.3 DISCLAIMER: EXCEPT AS EXPRESSLY PROVIDED HEREIN, PROVIDER MAKES NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+7. LIMITATION OF LIABILITY
+
+7.1 Cap: Provider's total liability under this Agreement shall not exceed the fees paid by Client in the twelve (12) months preceding the claim.
+
+7.2 Exclusions: In no event shall either party be liable for indirect, incidental, consequential, special, or punitive damages, including lost profits.
+
+8. INDEMNIFICATION
+
+8.1 Provider Indemnity: Provider shall indemnify Client against third-party claims that Work Product infringes intellectual property rights, provided Client provides prompt notice and cooperation.
+
+8.2 Client Indemnity: Client shall indemnify Provider against third-party claims arising from Client's use of Services or Work Product in violation of this Agreement or applicable law.
+
+9. GENERAL PROVISIONS
+
+9.1 Independent Contractor: Provider is an independent contractor, not an employee or agent of Client.
+
+9.2 Assignment: Neither party may assign this Agreement without prior written consent, except to a successor in interest.
+
+9.3 Governing Law: This Agreement shall be governed by the laws of the State of Washington, without regard to conflicts of law principles.
+
+9.4 Dispute Resolution: Any disputes shall be resolved through binding arbitration in Seattle, Washington, under the rules of the American Arbitration Association.
+
+9.5 Entire Agreement: This Agreement constitutes the entire agreement between the parties and supersedes all prior agreements and understandings.
+
+9.6 Amendments: This Agreement may be amended only by written agreement signed by both parties.
+
+9.7 Severability: If any provision is found invalid or unenforceable, the remaining provisions shall remain in full force and effect.
+
+9.8 Notices: All notices shall be in writing and sent to the addresses listed above or such other addresses as may be designated in writing.
+
+9.9 Force Majeure: Neither party shall be liable for delays or failures due to causes beyond reasonable control, including acts of God, war, terrorism, pandemic, or government action.
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the Effective Date.
+
+ACME CORPORATION                          CONTOSO LTD.
+
+By: _________________________            By: _________________________
+Name: John Anderson                      Name: Sarah Johnson
+Title: Chief Executive Officer           Title: Chief Technology Officer
+Date: January 15, 2024                   Date: January 15, 2024
+
+
+EXHIBITS
+
+Exhibit A: Statement of Work (to be attached)
+Exhibit B: Service Level Agreement (to be attached)
+Exhibit C: Data Processing Agreement (to be attached)

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "deployToggles": {
+      "value": {
+        "acaEnvironmentNsg": true,
+        "agentNsg": true,
+        "apiManagement": false,
+        "apiManagementNsg": true,
+        "appConfig": false,
+        "appInsights": true,
+        "applicationGateway": false,
+        "applicationGatewayNsg": true,
+        "applicationGatewayPublicIp": false,
+        "bastionHost": false,
+        "bastionNsg": false,
+        "buildVm": false,
+        "containerApps": false,
+        "containerEnv": false,
+        "containerRegistry": false,
+        "cosmosDb": false,
+        "devopsBuildAgentsNsg": true,
+        "firewall": true,
+        "groundingWithBingSearch": false,
+        "fabricCapacity": false,
+        "botService": false,
+        "logicAppStandardPlan": false,
+        "powerPlatformEnterprisePolicy": false,
+        "jumpVm": false,
+        "jumpboxNsg": true,
+        "keyVault": true,
+        "logAnalytics": true,
+        "peNsg": true,
+        "searchService": false,
+        "storageAccount": false,
+        "virtualNetwork": true,
+        "secondaryVirtualNetwork": false,
+        "wafPolicy": false
+      }
+    },
+    "resourceIds": {
+      "value": {}
+    },
+    "flagPlatformLandingZone": {
+      "value": true
+    }
+  }
+}

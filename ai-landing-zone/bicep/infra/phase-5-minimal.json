@@ -1,0 +1,2859 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "languageVersion": "2.0",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "12022541985008676190"
+    },
+    "name": "AI/ML Landing Zone - Phase 5 (Application Gateway & WAF)",
+    "description": "Phase 5: WAF Policy, App Gateway NSG. Application Gateway deployment requires custom configuration. Depends on Phase 1 (VNet)."
+  },
+  "definitions": {
+    "_1.cafNamingResourceOverridesMapType": {
+      "type": "object",
+      "properties": {
+        "virtualNetwork": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "secondaryVirtualNetwork": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "agentNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "peNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "applicationGatewayNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "apiManagementNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "acaEnvironmentNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "jumpboxNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "devopsBuildAgentsNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "bastionNsg": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "applicationGatewayPublicIp": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "firewallPublicIp": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "logAnalyticsWorkspace": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "appInsights": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "containerAppEnvironment": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "containerRegistry": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "storageAccount": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "appConfiguration": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "cosmosDb": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "keyVault": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "aiSearch": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "apiManagement": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "wafPolicy": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "firewallPolicy": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "applicationGateway": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "azureFirewall": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "appConfigPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "apiManagementPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "containerAppEnvironmentPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "containerRegistryPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "storageBlobPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "cosmosDbPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "aiSearchPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "keyVaultPrivateEndpoint": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "buildVmMaintenance": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "jumpVmMaintenance": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "buildVm": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "jumpVm": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "hubToSpokePeering": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "aiFoundryAccount": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "fabricCapacity": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "bingGrounding": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "powerPlatformSubnet": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "fabricIntegrationSubnet": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "secondaryPowerPlatformSubnet": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "secondaryFabricIntegrationSubnet": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "secondaryPrivateEndpointSubnet": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "powerPlatformEnterprisePolicy": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "botService": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        },
+        "logicAppStandardPlan": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+          "nullable": true
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/_1.cafNamingResourceOverrideType"
+      },
+      "metadata": {
+        "description": "Known CAF naming resource overrides keyed by resource name, with support for additional custom entries.",
+        "__bicep_imported_from!": {
+          "sourceTemplate": "common/types.bicep"
+        }
+      }
+    },
+    "_1.cafNamingResourceOverrideType": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "nullable": true
+        },
+        "prefix": {
+          "type": "string",
+          "nullable": true
+        },
+        "abbreviation": {
+          "type": "string",
+          "nullable": true
+        },
+        "component": {
+          "type": "string",
+          "nullable": true
+        },
+        "workload": {
+          "type": "string",
+          "nullable": true
+        },
+        "environment": {
+          "type": "string",
+          "nullable": true
+        },
+        "version": {
+          "type": "string",
+          "nullable": true
+        },
+        "locationCode": {
+          "type": "string",
+          "nullable": true
+        },
+        "instance": {
+          "type": "string",
+          "nullable": true
+        },
+        "suffix": {
+          "type": "string",
+          "nullable": true
+        },
+        "separator": {
+          "type": "string",
+          "nullable": true
+        },
+        "useRandomSuffix": {
+          "type": "bool",
+          "nullable": true
+        }
+      },
+      "metadata": {
+        "description": "Per-resource CAF naming override definition.",
+        "__bicep_imported_from!": {
+          "sourceTemplate": "common/types.bicep"
+        }
+      }
+    },
+    "cafNamingConfigurationType": {
+      "type": "object",
+      "properties": {
+        "global": {
+          "type": "object",
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "nullable": true
+            },
+            "workload": {
+              "type": "string",
+              "nullable": true
+            },
+            "environment": {
+              "type": "string",
+              "nullable": true
+            },
+            "version": {
+              "type": "string",
+              "nullable": true
+            },
+            "locationCode": {
+              "type": "string",
+              "nullable": true
+            },
+            "location": {
+              "type": "string",
+              "nullable": true
+            },
+            "instance": {
+              "type": "string",
+              "nullable": true
+            },
+            "suffix": {
+              "type": "string",
+              "nullable": true
+            },
+            "separator": {
+              "type": "string",
+              "nullable": true
+            },
+            "forceLowercase": {
+              "type": "bool",
+              "nullable": true
+            }
+          },
+          "nullable": true
+        },
+        "resources": {
+          "$ref": "#/definitions/_1.cafNamingResourceOverridesMapType",
+          "nullable": true
+        }
+      },
+      "metadata": {
+        "description": "CAF naming configuration to control resource name generation.",
+        "__bicep_imported_from!": {
+          "sourceTemplate": "common/types.bicep"
+        }
+      }
+    },
+    "tagsType": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": {
+        "type": "string"
+      },
+      "metadata": {
+        "description": "Open-ended tags map",
+        "__bicep_imported_from!": {
+          "sourceTemplate": "common/types.bicep"
+        }
+      }
+    }
+  },
+  "parameters": {
+    "deployToggles": {
+      "type": "object",
+      "defaultValue": {
+        "wafPolicy": true,
+        "applicationGatewayNsg": true,
+        "applicationGateway": false
+      },
+      "metadata": {
+        "description": "Required. Per-service deployment toggles."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Optional. Azure region for Phase 5 resources. Defaults to the resource group location."
+      }
+    },
+    "namingConfiguration": {
+      "$ref": "#/definitions/cafNamingConfigurationType",
+      "metadata": {
+        "description": "Optional. CAF naming configuration with global settings and per-resource overrides."
+      }
+    },
+    "tags": {
+      "$ref": "#/definitions/tagsType",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Optional. Tags to apply to all deployed resources."
+      }
+    },
+    "logAnalyticsWorkspaceResourceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Resource ID of the Log Analytics workspace created in Phase 1. When provided, Phase 5 will deploy diagnostic settings for supported resources (e.g., App Gateway Public IP) into this workspace."
+      }
+    },
+    "softDeleteSuffixVersion": {
+      "type": "string",
+      "defaultValue": "v11",
+      "metadata": {
+        "description": "Optional. Soft-delete suffix version for resources with soft-delete. Change only when encountering soft-delete conflicts."
+      }
+    },
+    "virtualNetworkResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Resource ID of the Virtual Network created in Phase 1."
+      }
+    },
+    "appGatewaySubnetResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Required. Resource ID of the App Gateway Subnet created in Phase 1."
+      }
+    }
+  },
+  "variables": {
+    "phase5NamingDescriptors": [
+      {
+        "alias": "appGateway",
+        "prefix": "",
+        "abbreviation": "agw",
+        "component": "",
+        "fallback": "[format('agw-{0}-phase5', parameters('location'))]"
+      },
+      {
+        "alias": "wafPolicy",
+        "prefix": "",
+        "abbreviation": "waf",
+        "component": "",
+        "fallback": "[format('waf-{0}-phase5', parameters('location'))]"
+      },
+      {
+        "alias": "appGatewayPublicIp",
+        "prefix": "",
+        "abbreviation": "pip",
+        "component": "agw",
+        "fallback": "[format('pip-agw-{0}', parameters('location'))]"
+      },
+      {
+        "alias": "appGatewayNsg",
+        "prefix": "",
+        "abbreviation": "nsg",
+        "component": "agw",
+        "fallback": "[format('nsg-agw-{0}', parameters('location'))]"
+      }
+    ],
+    "enableDiagnosticSettings": "[and(coalesce(tryGet(parameters('deployToggles'), 'diagnosticSettings'), true()), not(empty(parameters('logAnalyticsWorkspaceResourceId'))))]",
+    "appGatewayPipDiagnosticSettings": "[if(variables('enableDiagnosticSettings'), createArray(createObject('name', 'sendToLogAnalytics', 'workspaceResourceId', parameters('logAnalyticsWorkspaceResourceId'), 'logAnalyticsDestinationType', 'Dedicated', 'metrics', createArray(createObject('category', 'AllMetrics', 'enabled', true())))), createArray())]"
+  },
+  "resources": {
+    "cafNaming": {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "cafNaming-phase5-deployment",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "baseName": {
+            "value": "[coalesce(tryGet(tryGet(parameters('namingConfiguration'), 'global'), 'workload'), 'ailz')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "namingConfiguration": {
+            "value": "[parameters('namingConfiguration')]"
+          },
+          "taggingConfiguration": {
+            "value": {}
+          },
+          "defaultTags": {
+            "value": "[parameters('tags')]"
+          },
+          "resourceDescriptors": {
+            "value": "[variables('phase5NamingDescriptors')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.39.26.7824",
+              "templateHash": "10849501958836261686"
+            }
+          },
+          "definitions": {
+            "cafNamingDescriptorType": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "prefix": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "abbreviation": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "component": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "workload": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "environment": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "version": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "locationCode": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "instance": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "suffix": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "separator": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "fallback": {
+                  "type": "string"
+                }
+              }
+            },
+            "_1.cafNamingResourceOverridesMapType": {
+              "type": "object",
+              "properties": {
+                "virtualNetwork": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "secondaryVirtualNetwork": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "agentNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "peNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGatewayNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagementNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "acaEnvironmentNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpboxNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "devopsBuildAgentsNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "bastionNsg": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGatewayPublicIp": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "firewallPublicIp": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "logAnalyticsWorkspace": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "appInsights": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerAppEnvironment": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerRegistry": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "storageAccount": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "appConfiguration": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "cosmosDb": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "keyVault": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiSearch": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagement": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "wafPolicy": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "firewallPolicy": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGateway": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "azureFirewall": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "appConfigPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagementPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerAppEnvironmentPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerRegistryPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "storageBlobPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "cosmosDbPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiSearchPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "keyVaultPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "buildVmMaintenance": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpVmMaintenance": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "buildVm": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpVm": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "hubToSpokePeering": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiFoundryAccount": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "fabricCapacity": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "bingGrounding": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "powerPlatformSubnet": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "fabricIntegrationSubnet": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "secondaryPowerPlatformSubnet": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "secondaryFabricIntegrationSubnet": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "secondaryPrivateEndpointSubnet": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "powerPlatformEnterprisePolicy": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "botService": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                },
+                "logicAppStandardPlan": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverrideType",
+                  "nullable": true
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/_1.cafNamingResourceOverrideType"
+              },
+              "metadata": {
+                "description": "Known CAF naming resource overrides keyed by resource name, with support for additional custom entries.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "_1.cafNamingResourceOverrideType": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "prefix": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "abbreviation": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "component": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "workload": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "environment": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "version": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "locationCode": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "instance": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "suffix": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "separator": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "useRandomSuffix": {
+                  "type": "bool",
+                  "nullable": true
+                }
+              },
+              "metadata": {
+                "description": "Per-resource CAF naming override definition.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "_1.cafTaggingResourceOverridesMapType": {
+              "type": "object",
+              "properties": {
+                "virtualNetwork": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "secondaryVirtualNetwork": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "agentNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "peNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGatewayNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagementNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "acaEnvironmentNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpboxNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "devopsBuildAgentsNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "bastionNsg": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGatewayPublicIp": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "firewallPublicIp": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "logAnalyticsWorkspace": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "appInsights": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerAppEnvironment": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerApps": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerRegistry": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "storageAccount": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "appConfiguration": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "cosmosDb": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "keyVault": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiSearch": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagement": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "wafPolicy": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "firewallPolicy": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "applicationGateway": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "azureFirewall": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "appConfigPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "apiManagementPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerAppEnvironmentPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "containerRegistryPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "storageBlobPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "cosmosDbPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiSearchPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "keyVaultPrivateEndpoint": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "buildVmMaintenance": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpVmMaintenance": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "buildVm": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "jumpVm": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "bingGrounding": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "aiFoundry": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "fabricCapacity": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "powerPlatformEnterprisePolicy": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "botService": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                },
+                "logicAppStandardPlan": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverrideType",
+                  "nullable": true
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/_1.cafTaggingResourceOverrideType"
+              },
+              "metadata": {
+                "description": "Known CAF tagging resource overrides keyed by resource name, with support for additional custom entries.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "_1.cafTaggingResourceOverrideType": {
+              "type": "object",
+              "properties": {
+                "tags": {
+                  "$ref": "#/definitions/tagsType",
+                  "nullable": true
+                }
+              },
+              "metadata": {
+                "description": "Per-resource CAF tagging override definition.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "cafNamingConfigurationType": {
+              "type": "object",
+              "properties": {
+                "global": {
+                  "type": "object",
+                  "properties": {
+                    "prefix": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "workload": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "environment": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "version": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "locationCode": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "location": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "instance": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "suffix": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "separator": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "forceLowercase": {
+                      "type": "bool",
+                      "nullable": true
+                    }
+                  },
+                  "nullable": true
+                },
+                "resources": {
+                  "$ref": "#/definitions/_1.cafNamingResourceOverridesMapType",
+                  "nullable": true
+                }
+              },
+              "metadata": {
+                "description": "CAF naming configuration to control resource name generation.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "cafTaggingConfigurationType": {
+              "type": "object",
+              "properties": {
+                "global": {
+                  "type": "object",
+                  "properties": {
+                    "tags": {
+                      "$ref": "#/definitions/tagsType",
+                      "nullable": true
+                    }
+                  },
+                  "nullable": true
+                },
+                "resources": {
+                  "$ref": "#/definitions/_1.cafTaggingResourceOverridesMapType",
+                  "nullable": true
+                }
+              },
+              "metadata": {
+                "description": "CAF tagging configuration to enrich resource tags.",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            },
+            "tagsType": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {
+                "type": "string"
+              },
+              "metadata": {
+                "description": "Open-ended tags map",
+                "__bicep_imported_from!": {
+                  "sourceTemplate": "../../common/types.bicep"
+                }
+              }
+            }
+          },
+          "parameters": {
+            "baseName": {
+              "type": "string",
+              "metadata": {
+                "description": "Generates CAF-compliant resource names and tags for downstream modules."
+              }
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "Azure region used to derive CAF location codes when not explicitly provided."
+              }
+            },
+            "namingConfiguration": {
+              "$ref": "#/definitions/cafNamingConfigurationType",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Optional CAF naming configuration allowing global and per-resource overrides."
+              }
+            },
+            "taggingConfiguration": {
+              "$ref": "#/definitions/cafTaggingConfigurationType",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Optional CAF tagging configuration allowing global and per-resource overrides."
+              }
+            },
+            "defaultTags": {
+              "$ref": "#/definitions/tagsType",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Baseline tags to merge with CAF tagging configuration."
+              }
+            },
+            "resourceDescriptors": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/cafNamingDescriptorType"
+              },
+              "metadata": {
+                "description": "Descriptor list describing each resource alias that requires CAF naming."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "descriptorAliases",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[string(parameters('resourceDescriptors')[copyIndex('descriptorAliases')].alias)]"
+              },
+              {
+                "name": "resourceOverrideList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[coalesce(tryGet(variables('namingResourceOverrides'), variables('descriptorAliases')[copyIndex('resourceOverrideList')]), createObject())]"
+              },
+              {
+                "name": "overrideNameCandidates",
+                "count": "[length(variables('resourceOverrideList'))]",
+                "input": "[coalesce(tryGet(variables('resourceOverrideList')[copyIndex('overrideNameCandidates')], 'name'), '')]"
+              },
+              {
+                "name": "prefixCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('prefixCandidates')], 'prefix'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('prefixCandidates')], 'prefix')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('prefixCandidates')], 'prefix'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('prefixCandidates')], 'prefix')), variables('namingGlobalPrefix')))]"
+              },
+              {
+                "name": "abbreviationCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('abbreviationCandidates')], 'abbreviation'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('abbreviationCandidates')], 'abbreviation')), coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('abbreviationCandidates')], 'abbreviation'), ''))]"
+              },
+              {
+                "name": "componentCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('componentCandidates')], 'component'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('componentCandidates')], 'component')), coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('componentCandidates')], 'component'), ''))]"
+              },
+              {
+                "name": "workloadCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('workloadCandidates')], 'workload'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('workloadCandidates')], 'workload')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('workloadCandidates')], 'workload'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('workloadCandidates')], 'workload')), variables('namingGlobalWorkload')))]"
+              },
+              {
+                "name": "environmentCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('environmentCandidates')], 'environment'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('environmentCandidates')], 'environment')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('environmentCandidates')], 'environment'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('environmentCandidates')], 'environment')), variables('namingGlobalEnvironment')))]"
+              },
+              {
+                "name": "versionCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('versionCandidates')], 'version'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('versionCandidates')], 'version')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('versionCandidates')], 'version'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('versionCandidates')], 'version')), variables('namingGlobalVersion')))]"
+              },
+              {
+                "name": "locationCodeCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('locationCodeCandidates')], 'locationCode'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('locationCodeCandidates')], 'locationCode')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('locationCodeCandidates')], 'locationCode'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('locationCodeCandidates')], 'locationCode')), variables('namingGlobalLocationCode')))]"
+              },
+              {
+                "name": "instanceCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('instanceCandidates')], 'instance'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('instanceCandidates')], 'instance')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('instanceCandidates')], 'instance'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('instanceCandidates')], 'instance')), variables('namingGlobalInstance')))]"
+              },
+              {
+                "name": "suffixCandidates",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('suffixCandidates')], 'suffix'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('suffixCandidates')], 'suffix')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('suffixCandidates')], 'suffix'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('suffixCandidates')], 'suffix')), variables('namingGlobalSuffix')))]"
+              },
+              {
+                "name": "separatorList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(coalesce(tryGet(variables('resourceOverrideList')[copyIndex('separatorList')], 'separator'), ''))), string(tryGet(variables('resourceOverrideList')[copyIndex('separatorList')], 'separator')), if(not(empty(coalesce(tryGet(parameters('resourceDescriptors')[copyIndex('separatorList')], 'separator'), ''))), string(tryGet(parameters('resourceDescriptors')[copyIndex('separatorList')], 'separator')), variables('namingDefaultSeparator')))]"
+              },
+              {
+                "name": "fallbackList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[string(parameters('resourceDescriptors')[copyIndex('fallbackList')].fallback)]"
+              },
+              {
+                "name": "normalizedOverrideNames",
+                "count": "[length(variables('overrideNameCandidates'))]",
+                "input": "[if(empty(variables('overrideNameCandidates')[copyIndex('normalizedOverrideNames')]), '', if(variables('namingForceLowercase'), toLower(variables('overrideNameCandidates')[copyIndex('normalizedOverrideNames')]), variables('overrideNameCandidates')[copyIndex('normalizedOverrideNames')]))]"
+              },
+              {
+                "name": "normalizedPrefixes",
+                "count": "[length(variables('prefixCandidates'))]",
+                "input": "[if(empty(variables('prefixCandidates')[copyIndex('normalizedPrefixes')]), '', if(variables('namingForceLowercase'), toLower(variables('prefixCandidates')[copyIndex('normalizedPrefixes')]), variables('prefixCandidates')[copyIndex('normalizedPrefixes')]))]"
+              },
+              {
+                "name": "normalizedAbbreviations",
+                "count": "[length(variables('abbreviationCandidates'))]",
+                "input": "[if(empty(variables('abbreviationCandidates')[copyIndex('normalizedAbbreviations')]), '', if(variables('namingForceLowercase'), toLower(variables('abbreviationCandidates')[copyIndex('normalizedAbbreviations')]), variables('abbreviationCandidates')[copyIndex('normalizedAbbreviations')]))]"
+              },
+              {
+                "name": "normalizedComponents",
+                "count": "[length(variables('componentCandidates'))]",
+                "input": "[if(empty(variables('componentCandidates')[copyIndex('normalizedComponents')]), '', if(variables('namingForceLowercase'), toLower(variables('componentCandidates')[copyIndex('normalizedComponents')]), variables('componentCandidates')[copyIndex('normalizedComponents')]))]"
+              },
+              {
+                "name": "normalizedWorkloads",
+                "count": "[length(variables('workloadCandidates'))]",
+                "input": "[if(empty(variables('workloadCandidates')[copyIndex('normalizedWorkloads')]), '', if(variables('namingForceLowercase'), toLower(variables('workloadCandidates')[copyIndex('normalizedWorkloads')]), variables('workloadCandidates')[copyIndex('normalizedWorkloads')]))]"
+              },
+              {
+                "name": "normalizedEnvironments",
+                "count": "[length(variables('environmentCandidates'))]",
+                "input": "[if(empty(variables('environmentCandidates')[copyIndex('normalizedEnvironments')]), '', if(variables('namingForceLowercase'), toLower(variables('environmentCandidates')[copyIndex('normalizedEnvironments')]), variables('environmentCandidates')[copyIndex('normalizedEnvironments')]))]"
+              },
+              {
+                "name": "normalizedVersions",
+                "count": "[length(variables('versionCandidates'))]",
+                "input": "[if(empty(variables('versionCandidates')[copyIndex('normalizedVersions')]), '', if(variables('namingForceLowercase'), toLower(variables('versionCandidates')[copyIndex('normalizedVersions')]), variables('versionCandidates')[copyIndex('normalizedVersions')]))]"
+              },
+              {
+                "name": "normalizedLocationCodes",
+                "count": "[length(variables('locationCodeCandidates'))]",
+                "input": "[if(empty(variables('locationCodeCandidates')[copyIndex('normalizedLocationCodes')]), '', if(variables('namingForceLowercase'), toLower(variables('locationCodeCandidates')[copyIndex('normalizedLocationCodes')]), variables('locationCodeCandidates')[copyIndex('normalizedLocationCodes')]))]"
+              },
+              {
+                "name": "normalizedInstances",
+                "count": "[length(variables('instanceCandidates'))]",
+                "input": "[if(empty(variables('instanceCandidates')[copyIndex('normalizedInstances')]), '', if(variables('namingForceLowercase'), toLower(variables('instanceCandidates')[copyIndex('normalizedInstances')]), variables('instanceCandidates')[copyIndex('normalizedInstances')]))]"
+              },
+              {
+                "name": "normalizedSuffixes",
+                "count": "[length(variables('suffixCandidates'))]",
+                "input": "[if(empty(variables('suffixCandidates')[copyIndex('normalizedSuffixes')]), '', if(variables('namingForceLowercase'), toLower(variables('suffixCandidates')[copyIndex('normalizedSuffixes')]), variables('suffixCandidates')[copyIndex('normalizedSuffixes')]))]"
+              },
+              {
+                "name": "segmentsList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[concat(if(empty(variables('normalizedPrefixes')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedPrefixes')[copyIndex('segmentsList')])), if(empty(variables('normalizedAbbreviations')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedAbbreviations')[copyIndex('segmentsList')])), if(empty(variables('normalizedComponents')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedComponents')[copyIndex('segmentsList')])), if(empty(variables('normalizedWorkloads')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedWorkloads')[copyIndex('segmentsList')])), if(empty(variables('normalizedEnvironments')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedEnvironments')[copyIndex('segmentsList')])), if(empty(variables('normalizedVersions')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedVersions')[copyIndex('segmentsList')])), if(empty(variables('normalizedLocationCodes')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedLocationCodes')[copyIndex('segmentsList')])), if(empty(variables('normalizedInstances')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedInstances')[copyIndex('segmentsList')])), if(empty(variables('normalizedSuffixes')[copyIndex('segmentsList')]), createArray(), createArray(variables('normalizedSuffixes')[copyIndex('segmentsList')])))]"
+              },
+              {
+                "name": "resourceNameList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[if(not(empty(variables('normalizedOverrideNames')[copyIndex('resourceNameList')])), variables('normalizedOverrideNames')[copyIndex('resourceNameList')], if(equals(length(variables('segmentsList')[copyIndex('resourceNameList')]), 0), if(variables('namingForceLowercase'), toLower(variables('fallbackList')[copyIndex('resourceNameList')]), variables('fallbackList')[copyIndex('resourceNameList')]), join(variables('segmentsList')[copyIndex('resourceNameList')], variables('separatorList')[copyIndex('resourceNameList')])))]"
+              },
+              {
+                "name": "resourceTagOverrideList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[coalesce(tryGet(tryGet(variables('taggingResourceOverrides'), variables('descriptorAliases')[copyIndex('resourceTagOverrideList')]), 'tags'), createObject())]"
+              },
+              {
+                "name": "resourceTagList",
+                "count": "[length(parameters('resourceDescriptors'))]",
+                "input": "[union(variables('globalTagBaseline'), variables('resourceTagOverrideList')[copyIndex('resourceTagList')])]"
+              }
+            ],
+            "cafLocationCodeMap": {
+              "australiacentral": "auc",
+              "australiacentral2": "auc2",
+              "australiaeast": "aue",
+              "australiasoutheast": "ause",
+              "brazilsouth": "brs",
+              "brazilsoutheast": "brse",
+              "canadacentral": "cac",
+              "canadaeast": "cae",
+              "centralindia": "inc",
+              "centralus": "cus",
+              "eastasia": "eas",
+              "eastus": "eus",
+              "eastus2": "eus2",
+              "francecentral": "frc",
+              "francesouth": "frs",
+              "germanynorth": "den",
+              "germanywestcentral": "gwc",
+              "japaneast": "jpe",
+              "japanwest": "jpw",
+              "koreacentral": "krc",
+              "koreasouth": "krs",
+              "northeurope": "neu",
+              "northcentralus": "ncus",
+              "norwayeast": "noe",
+              "norwaywest": "now",
+              "qatarcentral": "qac",
+              "southafricanorth": "san",
+              "southafricawest": "saw",
+              "southcentralus": "scus",
+              "southeastasia": "sea",
+              "southindia": "ins",
+              "swedencentral": "sec",
+              "switzerlandnorth": "swn",
+              "switzerlandwest": "sww",
+              "uaecentral": "uac",
+              "uaenorth": "uan",
+              "uksouth": "uks",
+              "ukwest": "ukw",
+              "westcentralus": "wcus",
+              "westeurope": "weu",
+              "westindia": "inw",
+              "westus": "wus",
+              "westus2": "wus2",
+              "westus3": "wus3"
+            },
+            "namingGlobal": "[coalesce(tryGet(parameters('namingConfiguration'), 'global'), createObject())]",
+            "namingForceLowercase": "[coalesce(tryGet(variables('namingGlobal'), 'forceLowercase'), true())]",
+            "namingDefaultSeparator": "[if(not(empty(coalesce(tryGet(variables('namingGlobal'), 'separator'), ''))), tryGet(variables('namingGlobal'), 'separator'), '-')]",
+            "namingGlobalPrefix": "[coalesce(tryGet(variables('namingGlobal'), 'prefix'), '')]",
+            "namingGlobalWorkload": "[if(not(empty(coalesce(tryGet(variables('namingGlobal'), 'workload'), ''))), tryGet(variables('namingGlobal'), 'workload'), parameters('baseName'))]",
+            "namingGlobalEnvironment": "[coalesce(tryGet(variables('namingGlobal'), 'environment'), '')]",
+            "namingGlobalVersion": "[coalesce(tryGet(variables('namingGlobal'), 'version'), '')]",
+            "namingGlobalInstance": "[coalesce(tryGet(variables('namingGlobal'), 'instance'), '')]",
+            "namingGlobalSuffix": "[coalesce(tryGet(variables('namingGlobal'), 'suffix'), '')]",
+            "namingGlobalLocationInput": "[coalesce(tryGet(variables('namingGlobal'), 'location'), parameters('location'))]",
+            "namingGlobalLocationLower": "[toLower(variables('namingGlobalLocationInput'))]",
+            "namingGlobalLocationCodeCandidate": "[if(contains(variables('cafLocationCodeMap'), variables('namingGlobalLocationLower')), string(variables('cafLocationCodeMap')[variables('namingGlobalLocationLower')]), if(greaterOrEquals(length(variables('namingGlobalLocationLower')), 3), substring(variables('namingGlobalLocationLower'), 0, 3), variables('namingGlobalLocationLower')))]",
+            "namingGlobalLocationCode": "[if(not(empty(coalesce(tryGet(variables('namingGlobal'), 'locationCode'), ''))), tryGet(variables('namingGlobal'), 'locationCode'), variables('namingGlobalLocationCodeCandidate'))]",
+            "namingResourceOverrides": "[union(createObject(), coalesce(tryGet(parameters('namingConfiguration'), 'resources'), createObject()))]",
+            "taggingResourceOverrides": "[union(createObject(), coalesce(tryGet(parameters('taggingConfiguration'), 'resources'), createObject()))]",
+            "taggingGlobalTags": "[coalesce(tryGet(tryGet(parameters('taggingConfiguration'), 'global'), 'tags'), createObject())]",
+            "globalTagBaseline": "[union(parameters('defaultTags'), variables('taggingGlobalTags'))]"
+          },
+          "resources": {},
+          "outputs": {
+            "resourceAliases": {
+              "type": "array",
+              "value": "[variables('descriptorAliases')]"
+            },
+            "resourceNames": {
+              "type": "array",
+              "value": "[variables('resourceNameList')]"
+            },
+            "resourceTags": {
+              "type": "array",
+              "value": "[variables('resourceTagList')]"
+            }
+          }
+        }
+      }
+    },
+    "appGatewayNsg": {
+      "condition": "[parameters('deployToggles').applicationGatewayNsg]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "appgateway-nsg-deployment",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": "[if(greaterOrEquals(createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).appGatewayNsg, 0), createObject('value', reference('cafNaming').outputs.resourceNames.value[createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).appGatewayNsg]), createObject('value', format('nsg-agw-{0}-fallback', parameters('location'))))]",
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.29.47.4906",
+              "templateHash": "32550557190395602"
+            },
+            "name": "Network Security Groups",
+            "description": "This module deploys a Network security Group (NSG).",
+            "owner": "Azure/module-maintainers"
+          },
+          "definitions": {
+            "lockType": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. Specify the name of lock."
+                  }
+                },
+                "kind": {
+                  "type": "string",
+                  "allowedValues": [
+                    "CanNotDelete",
+                    "None",
+                    "ReadOnly"
+                  ],
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. Specify the type of lock."
+                  }
+                }
+              },
+              "nullable": true
+            },
+            "roleAssignmentType": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name (as GUID) of the role assignment. If not provided, a GUID will be generated."
+                    }
+                  },
+                  "roleDefinitionIdOrName": {
+                    "type": "string",
+                    "metadata": {
+                      "description": "Required. The role to assign. You can provide either the display name of the role definition, the role definition GUID, or its fully qualified ID in the following format: '/providers/Microsoft.Authorization/roleDefinitions/c2f4ef07-c644-48eb-af81-4b1b4947fb11'."
+                    }
+                  },
+                  "principalId": {
+                    "type": "string",
+                    "metadata": {
+                      "description": "Required. The principal ID of the principal (user/group/identity) to assign the role to."
+                    }
+                  },
+                  "principalType": {
+                    "type": "string",
+                    "allowedValues": [
+                      "Device",
+                      "ForeignGroup",
+                      "Group",
+                      "ServicePrincipal",
+                      "User"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The principal type of the assigned principal ID."
+                    }
+                  },
+                  "description": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The description of the role assignment."
+                    }
+                  },
+                  "condition": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The conditions on the role assignment. This limits the resources it can be assigned to. e.g.: @Resource[Microsoft.Storage/storageAccounts/blobServices/containers:ContainerName] StringEqualsIgnoreCase \"foo_storage_container\"."
+                    }
+                  },
+                  "conditionVersion": {
+                    "type": "string",
+                    "allowedValues": [
+                      "2.0"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Version of the condition."
+                    }
+                  },
+                  "delegatedManagedIdentityResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The Resource Id of the delegated managed identity resource."
+                    }
+                  }
+                }
+              },
+              "nullable": true
+            },
+            "diagnosticSettingType": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name of diagnostic setting."
+                    }
+                  },
+                  "logCategoriesAndGroups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "category": {
+                          "type": "string",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Name of a Diagnostic Log category for a resource type this setting is applied to. Set the specific logs to collect here."
+                          }
+                        },
+                        "categoryGroup": {
+                          "type": "string",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Name of a Diagnostic Log category group for a resource type this setting is applied to. Set to `allLogs` to collect all logs."
+                          }
+                        },
+                        "enabled": {
+                          "type": "bool",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Enable or disable the category explicitly. Default is `true`."
+                          }
+                        }
+                      }
+                    },
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name of logs that will be streamed. \"allLogs\" includes all possible logs for the resource. Set to `[]` to disable log collection."
+                    }
+                  },
+                  "logAnalyticsDestinationType": {
+                    "type": "string",
+                    "allowedValues": [
+                      "AzureDiagnostics",
+                      "Dedicated"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. A string indicating whether the export to Log Analytics should use the default destination type, i.e. AzureDiagnostics, or use a destination type."
+                    }
+                  },
+                  "workspaceResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic log analytics workspace. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "storageAccountResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic storage account. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "eventHubAuthorizationRuleResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic event hub authorization rule for the Event Hubs namespace in which the event hub should be created or streamed to."
+                    }
+                  },
+                  "eventHubName": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Name of the diagnostic event hub within the namespace to which logs are streamed. Without this, an event hub is created for each log category. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "marketplacePartnerResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The full ARM resource ID of the Marketplace resource to which you would like to send Diagnostic Logs."
+                    }
+                  }
+                }
+              },
+              "nullable": true
+            },
+            "securityRulesType": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "metadata": {
+                      "description": "Required. The name of the security rule."
+                    }
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {
+                      "access": {
+                        "type": "string",
+                        "allowedValues": [
+                          "Allow",
+                          "Deny"
+                        ],
+                        "metadata": {
+                          "description": "Required. Whether network traffic is allowed or denied."
+                        }
+                      },
+                      "description": {
+                        "type": "string",
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The description of the security rule."
+                        }
+                      },
+                      "destinationAddressPrefix": {
+                        "type": "string",
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. Optional. The destination address prefix. CIDR or destination IP range. Asterisk \"*\" can also be used to match all source IPs. Default tags such as \"VirtualNetwork\", \"AzureLoadBalancer\" and \"Internet\" can also be used."
+                        }
+                      },
+                      "destinationAddressPrefixes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The destination address prefixes. CIDR or destination IP ranges."
+                        }
+                      },
+                      "destinationApplicationSecurityGroupResourceIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The resource IDs of the application security groups specified as destination."
+                        }
+                      },
+                      "destinationPortRange": {
+                        "type": "string",
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The destination port or range. Integer or range between 0 and 65535. Asterisk \"*\" can also be used to match all ports."
+                        }
+                      },
+                      "destinationPortRanges": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The destination port ranges."
+                        }
+                      },
+                      "direction": {
+                        "type": "string",
+                        "allowedValues": [
+                          "Inbound",
+                          "Outbound"
+                        ],
+                        "metadata": {
+                          "description": "Required. The direction of the rule. The direction specifies if rule will be evaluated on incoming or outgoing traffic."
+                        }
+                      },
+                      "priority": {
+                        "type": "int",
+                        "minValue": 100,
+                        "maxValue": 4096,
+                        "metadata": {
+                          "description": "Required. Required. The priority of the rule. The value can be between 100 and 4096. The priority number must be unique for each rule in the collection. The lower the priority number, the higher the priority of the rule."
+                        }
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "allowedValues": [
+                          "*",
+                          "Ah",
+                          "Esp",
+                          "Icmp",
+                          "Tcp",
+                          "Udp"
+                        ],
+                        "metadata": {
+                          "description": "Required. Network protocol this rule applies to."
+                        }
+                      },
+                      "sourceAddressPrefix": {
+                        "type": "string",
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The CIDR or source IP range. Asterisk \"*\" can also be used to match all source IPs. Default tags such as \"VirtualNetwork\", \"AzureLoadBalancer\" and \"Internet\" can also be used. If this is an ingress rule, specifies where network traffic originates from."
+                        }
+                      },
+                      "sourceAddressPrefixes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The CIDR or source IP ranges."
+                        }
+                      },
+                      "sourceApplicationSecurityGroupResourceIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The resource IDs of the application security groups specified as source."
+                        }
+                      },
+                      "sourcePortRange": {
+                        "type": "string",
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The source port or range. Integer or range between 0 and 65535. Asterisk \"*\" can also be used to match all ports."
+                        }
+                      },
+                      "sourcePortRanges": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "nullable": true,
+                        "metadata": {
+                          "description": "Optional. The source port ranges."
+                        }
+                      }
+                    },
+                    "metadata": {
+                      "description": "Required. The properties of the security rule."
+                    }
+                  }
+                }
+              },
+              "nullable": true
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "Required. Name of the Network Security Group."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Optional. Location for all resources."
+              }
+            },
+            "securityRules": {
+              "$ref": "#/definitions/securityRulesType",
+              "metadata": {
+                "description": "Optional. Array of Security Rules to deploy to the Network Security Group. When not provided, an NSG including only the built-in roles will be deployed."
+              }
+            },
+            "flushConnection": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Optional. When enabled, flows created from Network Security Group connections will be re-evaluated when rules are updates. Initial enablement will trigger re-evaluation. Network Security Group connection flushing is not available in all regions."
+              }
+            },
+            "diagnosticSettings": {
+              "$ref": "#/definitions/diagnosticSettingType",
+              "metadata": {
+                "description": "Optional. The diagnostic settings of the service."
+              }
+            },
+            "lock": {
+              "$ref": "#/definitions/lockType",
+              "metadata": {
+                "description": "Optional. The lock settings of the service."
+              }
+            },
+            "roleAssignments": {
+              "$ref": "#/definitions/roleAssignmentType",
+              "metadata": {
+                "description": "Optional. Array of role assignments to create."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. Tags of the NSG resource."
+              }
+            },
+            "enableTelemetry": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Optional. Enable/Disable usage telemetry for module."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "formattedRoleAssignments",
+                "count": "[length(coalesce(parameters('roleAssignments'), createArray()))]",
+                "input": "[union(coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')], createObject('roleDefinitionId', coalesce(tryGet(variables('builtInRoleNames'), coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName), if(contains(coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName, '/providers/Microsoft.Authorization/roleDefinitions/'), coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName, subscriptionResourceId('Microsoft.Authorization/roleDefinitions', coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName)))))]"
+              }
+            ],
+            "builtInRoleNames": {
+              "Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+              "Network Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4d97b98b-1d4f-4787-a291-c67834d212e7')]",
+              "Owner": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8e3af657-a8ff-443c-a75c-2fe8c4bcb635')]",
+              "Reader": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'acdd72a7-3385-48ef-bd42-f606fba81ae7')]",
+              "Role Based Access Control Administrator": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'f58310d9-a9f6-439a-9e8d-f62e7b41a168')]",
+              "User Access Administrator": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '18d7d88d-d35e-4fb5-a5c3-7773c20a72d9')]"
+            }
+          },
+          "resources": {
+            "avmTelemetry": {
+              "condition": "[parameters('enableTelemetry')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2024-03-01",
+              "name": "[format('46d3xbcp.res.network-networksecuritygroup.{0}.{1}', replace('0.5.0', '.', '-'), substring(uniqueString(deployment().name, parameters('location')), 0, 4))]",
+              "properties": {
+                "mode": "Incremental",
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "resources": [],
+                  "outputs": {
+                    "telemetry": {
+                      "type": "String",
+                      "value": "For more information, see https://aka.ms/avm/TelemetryInfo"
+                    }
+                  }
+                }
+              }
+            },
+            "networkSecurityGroup": {
+              "type": "Microsoft.Network/networkSecurityGroups",
+              "apiVersion": "2023-11-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "copy": [
+                  {
+                    "name": "securityRules",
+                    "count": "[length(coalesce(parameters('securityRules'), createArray()))]",
+                    "input": {
+                      "name": "[coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].name]",
+                      "properties": {
+                        "access": "[coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties.access]",
+                        "description": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'description'), '')]",
+                        "destinationAddressPrefix": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'destinationAddressPrefix'), '')]",
+                        "destinationAddressPrefixes": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'destinationAddressPrefixes'), createArray())]",
+                        "destinationApplicationSecurityGroups": "[map(coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'destinationApplicationSecurityGroupResourceIds'), createArray()), lambda('destinationApplicationSecurityGroupResourceId', createObject('id', lambdaVariables('destinationApplicationSecurityGroupResourceId'))))]",
+                        "destinationPortRange": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'destinationPortRange'), '')]",
+                        "destinationPortRanges": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'destinationPortRanges'), createArray())]",
+                        "direction": "[coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties.direction]",
+                        "priority": "[coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties.priority]",
+                        "protocol": "[coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties.protocol]",
+                        "sourceAddressPrefix": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'sourceAddressPrefix'), '')]",
+                        "sourceAddressPrefixes": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'sourceAddressPrefixes'), createArray())]",
+                        "sourceApplicationSecurityGroups": "[map(coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'sourceApplicationSecurityGroupResourceIds'), createArray()), lambda('sourceApplicationSecurityGroupResourceId', createObject('id', lambdaVariables('sourceApplicationSecurityGroupResourceId'))))]",
+                        "sourcePortRange": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'sourcePortRange'), '')]",
+                        "sourcePortRanges": "[coalesce(tryGet(coalesce(parameters('securityRules'), createArray())[copyIndex('securityRules')].properties, 'sourcePortRanges'), createArray())]"
+                      }
+                    }
+                  }
+                ],
+                "flushConnection": "[parameters('flushConnection')]"
+              }
+            },
+            "networkSecurityGroup_lock": {
+              "condition": "[and(not(empty(coalesce(parameters('lock'), createObject()))), not(equals(tryGet(parameters('lock'), 'kind'), 'None')))]",
+              "type": "Microsoft.Authorization/locks",
+              "apiVersion": "2020-05-01",
+              "scope": "[format('Microsoft.Network/networkSecurityGroups/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(parameters('lock'), 'name'), format('lock-{0}', parameters('name')))]",
+              "properties": {
+                "level": "[coalesce(tryGet(parameters('lock'), 'kind'), '')]",
+                "notes": "[if(equals(tryGet(parameters('lock'), 'kind'), 'CanNotDelete'), 'Cannot delete resource or child resources.', 'Cannot delete or modify the resource or child resources.')]"
+              },
+              "dependsOn": [
+                "networkSecurityGroup"
+              ]
+            },
+            "networkSecurityGroup_diagnosticSettings": {
+              "copy": {
+                "name": "networkSecurityGroup_diagnosticSettings",
+                "count": "[length(coalesce(parameters('diagnosticSettings'), createArray()))]"
+              },
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[format('Microsoft.Network/networkSecurityGroups/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'name'), format('{0}-diagnosticSettings', parameters('name')))]",
+              "properties": {
+                "copy": [
+                  {
+                    "name": "logs",
+                    "count": "[length(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs'))))]",
+                    "input": {
+                      "categoryGroup": "[tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'categoryGroup')]",
+                      "category": "[tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'category')]",
+                      "enabled": "[coalesce(tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'enabled'), true())]"
+                    }
+                  }
+                ],
+                "storageAccountId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'storageAccountResourceId')]",
+                "workspaceId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'workspaceResourceId')]",
+                "eventHubAuthorizationRuleId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'eventHubAuthorizationRuleResourceId')]",
+                "eventHubName": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'eventHubName')]",
+                "marketplacePartnerId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'marketplacePartnerResourceId')]",
+                "logAnalyticsDestinationType": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logAnalyticsDestinationType')]"
+              },
+              "dependsOn": [
+                "networkSecurityGroup"
+              ]
+            },
+            "networkSecurityGroup_roleAssignments": {
+              "copy": {
+                "name": "networkSecurityGroup_roleAssignments",
+                "count": "[length(coalesce(variables('formattedRoleAssignments'), createArray()))]"
+              },
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Network/networkSecurityGroups/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'name'), guid(resourceId('Microsoft.Network/networkSecurityGroups', parameters('name')), coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].principalId, coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].roleDefinitionId))]",
+              "properties": {
+                "roleDefinitionId": "[coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].roleDefinitionId]",
+                "principalId": "[coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].principalId]",
+                "description": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'description')]",
+                "principalType": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'principalType')]",
+                "condition": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'condition')]",
+                "conditionVersion": "[if(not(empty(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'condition'))), coalesce(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'conditionVersion'), '2.0'), null())]",
+                "delegatedManagedIdentityResourceId": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'delegatedManagedIdentityResourceId')]"
+              },
+              "dependsOn": [
+                "networkSecurityGroup"
+              ]
+            }
+          },
+          "outputs": {
+            "resourceGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource group the network security group was deployed into."
+              },
+              "value": "[resourceGroup().name]"
+            },
+            "resourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource ID of the network security group."
+              },
+              "value": "[resourceId('Microsoft.Network/networkSecurityGroups', parameters('name'))]"
+            },
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "The name of the network security group."
+              },
+              "value": "[parameters('name')]"
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The location the resource was deployed into."
+              },
+              "value": "[reference('networkSecurityGroup', '2023-11-01', 'full').location]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "cafNaming"
+      ]
+    },
+    "appGatewayPublicIp": {
+      "condition": "[parameters('deployToggles').applicationGateway]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "appgateway-pip-deployment",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": "[if(greaterOrEquals(createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).appGatewayPublicIp, 0), createObject('value', reference('cafNaming').outputs.resourceNames.value[createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).appGatewayPublicIp]), createObject('value', format('pip-agw-{0}-fallback', parameters('location'))))]",
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "diagnosticSettings": {
+            "value": "[variables('appGatewayPipDiagnosticSettings')]"
+          },
+          "skuName": {
+            "value": "Standard"
+          },
+          "publicIPAllocationMethod": {
+            "value": "Static"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.29.47.4906",
+              "templateHash": "16693645977675862540"
+            },
+            "name": "Public IP Addresses",
+            "description": "This module deploys a Public IP Address.",
+            "owner": "Azure/module-maintainers"
+          },
+          "definitions": {
+            "roleAssignmentType": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name (as GUID) of the role assignment. If not provided, a GUID will be generated."
+                    }
+                  },
+                  "roleDefinitionIdOrName": {
+                    "type": "string",
+                    "metadata": {
+                      "description": "Required. The role to assign. You can provide either the display name of the role definition, the role definition GUID, or its fully qualified ID in the following format: '/providers/Microsoft.Authorization/roleDefinitions/c2f4ef07-c644-48eb-af81-4b1b4947fb11'."
+                    }
+                  },
+                  "principalId": {
+                    "type": "string",
+                    "metadata": {
+                      "description": "Required. The principal ID of the principal (user/group/identity) to assign the role to."
+                    }
+                  },
+                  "principalType": {
+                    "type": "string",
+                    "allowedValues": [
+                      "Device",
+                      "ForeignGroup",
+                      "Group",
+                      "ServicePrincipal",
+                      "User"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The principal type of the assigned principal ID."
+                    }
+                  },
+                  "description": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The description of the role assignment."
+                    }
+                  },
+                  "condition": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The conditions on the role assignment. This limits the resources it can be assigned to. e.g.: @Resource[Microsoft.Storage/storageAccounts/blobServices/containers:ContainerName] StringEqualsIgnoreCase \"foo_storage_container\"."
+                    }
+                  },
+                  "conditionVersion": {
+                    "type": "string",
+                    "allowedValues": [
+                      "2.0"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Version of the condition."
+                    }
+                  },
+                  "delegatedManagedIdentityResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The Resource Id of the delegated managed identity resource."
+                    }
+                  }
+                }
+              },
+              "nullable": true
+            },
+            "lockType": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. Specify the name of lock."
+                  }
+                },
+                "kind": {
+                  "type": "string",
+                  "allowedValues": [
+                    "CanNotDelete",
+                    "None",
+                    "ReadOnly"
+                  ],
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. Specify the type of lock."
+                  }
+                }
+              },
+              "nullable": true
+            },
+            "dnsSettingsType": {
+              "type": "object",
+              "properties": {
+                "domainNameLabel": {
+                  "type": "string",
+                  "metadata": {
+                    "description": "Required. The domain name label. The concatenation of the domain name label and the regionalized DNS zone make up the fully qualified domain name associated with the public IP address. If a domain name label is specified, an A DNS record is created for the public IP in the Microsoft Azure DNS system."
+                  }
+                },
+                "domainNameLabelScope": {
+                  "type": "string",
+                  "allowedValues": [
+                    "",
+                    "NoReuse",
+                    "ResourceGroupReuse",
+                    "SubscriptionReuse",
+                    "TenantReuse"
+                  ],
+                  "metadata": {
+                    "description": "Required. The domain name label scope. If a domain name label and a domain name label scope are specified, an A DNS record is created for the public IP in the Microsoft Azure DNS system with a hashed value includes in FQDN."
+                  }
+                },
+                "fqdn": {
+                  "type": "string",
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. The Fully Qualified Domain Name of the A DNS record associated with the public IP. This is the concatenation of the domainNameLabel and the regionalized DNS zone."
+                  }
+                },
+                "reverseFqdn": {
+                  "type": "string",
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. The reverse FQDN. A user-visible, fully qualified domain name that resolves to this public IP address. If the reverseFqdn is specified, then a PTR DNS record is created pointing from the IP address in the in-addr.arpa domain to the reverse FQDN."
+                  }
+                }
+              }
+            },
+            "ddosSettingsType": {
+              "type": "object",
+              "properties": {
+                "ddosProtectionPlan": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Required. The resource ID of the DDOS protection plan associated with the public IP address."
+                      }
+                    }
+                  },
+                  "nullable": true,
+                  "metadata": {
+                    "description": "Optional. The DDoS protection plan associated with the public IP address."
+                  }
+                },
+                "protectionMode": {
+                  "type": "string",
+                  "allowedValues": [
+                    "Enabled"
+                  ],
+                  "metadata": {
+                    "description": "Required. The DDoS protection policy customizations."
+                  }
+                }
+              }
+            },
+            "diagnosticSettingType": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name of diagnostic setting."
+                    }
+                  },
+                  "logCategoriesAndGroups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "category": {
+                          "type": "string",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Name of a Diagnostic Log category for a resource type this setting is applied to. Set the specific logs to collect here."
+                          }
+                        },
+                        "categoryGroup": {
+                          "type": "string",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Name of a Diagnostic Log category group for a resource type this setting is applied to. Set to `allLogs` to collect all logs."
+                          }
+                        },
+                        "enabled": {
+                          "type": "bool",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Enable or disable the category explicitly. Default is `true`."
+                          }
+                        }
+                      }
+                    },
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name of logs that will be streamed. \"allLogs\" includes all possible logs for the resource. Set to `[]` to disable log collection."
+                    }
+                  },
+                  "metricCategories": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "category": {
+                          "type": "string",
+                          "metadata": {
+                            "description": "Required. Name of a Diagnostic Metric category for a resource type this setting is applied to. Set to `AllMetrics` to collect all metrics."
+                          }
+                        },
+                        "enabled": {
+                          "type": "bool",
+                          "nullable": true,
+                          "metadata": {
+                            "description": "Optional. Enable or disable the category explicitly. Default is `true`."
+                          }
+                        }
+                      }
+                    },
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The name of metrics that will be streamed. \"allMetrics\" includes all possible metrics for the resource. Set to `[]` to disable metric collection."
+                    }
+                  },
+                  "logAnalyticsDestinationType": {
+                    "type": "string",
+                    "allowedValues": [
+                      "AzureDiagnostics",
+                      "Dedicated"
+                    ],
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. A string indicating whether the export to Log Analytics should use the default destination type, i.e. AzureDiagnostics, or use a destination type."
+                    }
+                  },
+                  "workspaceResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic log analytics workspace. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "storageAccountResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic storage account. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "eventHubAuthorizationRuleResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Resource ID of the diagnostic event hub authorization rule for the Event Hubs namespace in which the event hub should be created or streamed to."
+                    }
+                  },
+                  "eventHubName": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. Name of the diagnostic event hub within the namespace to which logs are streamed. Without this, an event hub is created for each log category. For security reasons, it is recommended to set diagnostic settings to send data to either storage account, log analytics workspace or event hub."
+                    }
+                  },
+                  "marketplacePartnerResourceId": {
+                    "type": "string",
+                    "nullable": true,
+                    "metadata": {
+                      "description": "Optional. The full ARM resource ID of the Marketplace resource to which you would like to send Diagnostic Logs."
+                    }
+                  }
+                }
+              },
+              "nullable": true
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "Required. The name of the Public IP Address."
+              }
+            },
+            "publicIpPrefixResourceId": {
+              "type": "string",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. Resource ID of the Public IP Prefix object. This is only needed if you want your Public IPs created in a PIP Prefix."
+              }
+            },
+            "publicIPAllocationMethod": {
+              "type": "string",
+              "defaultValue": "Static",
+              "allowedValues": [
+                "Dynamic",
+                "Static"
+              ],
+              "metadata": {
+                "description": "Optional. The public IP address allocation method."
+              }
+            },
+            "zones": {
+              "type": "array",
+              "items": {
+                "type": "int"
+              },
+              "defaultValue": [
+                1,
+                2,
+                3
+              ],
+              "allowedValues": [
+                1,
+                2,
+                3
+              ],
+              "metadata": {
+                "description": "Optional. A list of availability zones denoting the IP allocated for the resource needs to come from."
+              }
+            },
+            "publicIPAddressVersion": {
+              "type": "string",
+              "defaultValue": "IPv4",
+              "allowedValues": [
+                "IPv4",
+                "IPv6"
+              ],
+              "metadata": {
+                "description": "Optional. IP address version."
+              }
+            },
+            "dnsSettings": {
+              "$ref": "#/definitions/dnsSettingsType",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. The DNS settings of the public IP address."
+              }
+            },
+            "lock": {
+              "$ref": "#/definitions/lockType",
+              "metadata": {
+                "description": "Optional. The lock settings of the service."
+              }
+            },
+            "skuName": {
+              "type": "string",
+              "defaultValue": "Standard",
+              "allowedValues": [
+                "Basic",
+                "Standard"
+              ],
+              "metadata": {
+                "description": "Optional. Name of a public IP address SKU."
+              }
+            },
+            "skuTier": {
+              "type": "string",
+              "defaultValue": "Regional",
+              "allowedValues": [
+                "Global",
+                "Regional"
+              ],
+              "metadata": {
+                "description": "Optional. Tier of a public IP address SKU."
+              }
+            },
+            "ddosSettings": {
+              "$ref": "#/definitions/ddosSettingsType",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. The DDoS protection plan configuration associated with the public IP address."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Optional. Location for all resources."
+              }
+            },
+            "roleAssignments": {
+              "$ref": "#/definitions/roleAssignmentType",
+              "metadata": {
+                "description": "Optional. Array of role assignments to create."
+              }
+            },
+            "enableTelemetry": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Optional. Enable/Disable usage telemetry for module."
+              }
+            },
+            "idleTimeoutInMinutes": {
+              "type": "int",
+              "defaultValue": 4,
+              "metadata": {
+                "description": "Optional. The idle timeout of the public IP address."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. Tags of the resource."
+              }
+            },
+            "diagnosticSettings": {
+              "$ref": "#/definitions/diagnosticSettingType",
+              "metadata": {
+                "description": "Optional. The diagnostic settings of the service."
+              }
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "formattedRoleAssignments",
+                "count": "[length(coalesce(parameters('roleAssignments'), createArray()))]",
+                "input": "[union(coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')], createObject('roleDefinitionId', coalesce(tryGet(variables('builtInRoleNames'), coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName), if(contains(coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName, '/providers/Microsoft.Authorization/roleDefinitions/'), coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName, subscriptionResourceId('Microsoft.Authorization/roleDefinitions', coalesce(parameters('roleAssignments'), createArray())[copyIndex('formattedRoleAssignments')].roleDefinitionIdOrName)))))]"
+              }
+            ],
+            "builtInRoleNames": {
+              "Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+              "DNS Resolver Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0f2ebee7-ffd4-4fc0-b3b7-664099fdad5d')]",
+              "DNS Zone Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'befefa01-2a29-4197-83a8-272ff33ce314')]",
+              "Domain Services Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'eeaeda52-9324-47f6-8069-5d5bade478b2')]",
+              "Domain Services Reader": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '361898ef-9ed1-48c2-849c-a832951106bb')]",
+              "Network Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4d97b98b-1d4f-4787-a291-c67834d212e7')]",
+              "Owner": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8e3af657-a8ff-443c-a75c-2fe8c4bcb635')]",
+              "Private DNS Zone Contributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b12aa53e-6015-4669-85d0-8515ebb3ae7f')]",
+              "Reader": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'acdd72a7-3385-48ef-bd42-f606fba81ae7')]",
+              "Role Based Access Control Administrator": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'f58310d9-a9f6-439a-9e8d-f62e7b41a168')]"
+            }
+          },
+          "resources": {
+            "avmTelemetry": {
+              "condition": "[parameters('enableTelemetry')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2024-03-01",
+              "name": "[format('46d3xbcp.res.network-publicipaddress.{0}.{1}', replace('0.6.0', '.', '-'), substring(uniqueString(deployment().name, parameters('location')), 0, 4))]",
+              "properties": {
+                "mode": "Incremental",
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "resources": [],
+                  "outputs": {
+                    "telemetry": {
+                      "type": "String",
+                      "value": "For more information, see https://aka.ms/avm/TelemetryInfo"
+                    }
+                  }
+                }
+              }
+            },
+            "publicIpAddress": {
+              "type": "Microsoft.Network/publicIPAddresses",
+              "apiVersion": "2023-09-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": {
+                "name": "[parameters('skuName')]",
+                "tier": "[parameters('skuTier')]"
+              },
+              "zones": "[map(parameters('zones'), lambda('zone', string(lambdaVariables('zone'))))]",
+              "properties": {
+                "ddosSettings": "[parameters('ddosSettings')]",
+                "dnsSettings": "[parameters('dnsSettings')]",
+                "publicIPAddressVersion": "[parameters('publicIPAddressVersion')]",
+                "publicIPAllocationMethod": "[parameters('publicIPAllocationMethod')]",
+                "publicIPPrefix": "[if(not(empty(parameters('publicIpPrefixResourceId'))), createObject('id', parameters('publicIpPrefixResourceId')), null())]",
+                "idleTimeoutInMinutes": "[parameters('idleTimeoutInMinutes')]",
+                "ipTags": null
+              }
+            },
+            "publicIpAddress_lock": {
+              "condition": "[and(not(empty(coalesce(parameters('lock'), createObject()))), not(equals(tryGet(parameters('lock'), 'kind'), 'None')))]",
+              "type": "Microsoft.Authorization/locks",
+              "apiVersion": "2020-05-01",
+              "scope": "[format('Microsoft.Network/publicIPAddresses/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(parameters('lock'), 'name'), format('lock-{0}', parameters('name')))]",
+              "properties": {
+                "level": "[coalesce(tryGet(parameters('lock'), 'kind'), '')]",
+                "notes": "[if(equals(tryGet(parameters('lock'), 'kind'), 'CanNotDelete'), 'Cannot delete resource or child resources.', 'Cannot delete or modify the resource or child resources.')]"
+              },
+              "dependsOn": [
+                "publicIpAddress"
+              ]
+            },
+            "publicIpAddress_roleAssignments": {
+              "copy": {
+                "name": "publicIpAddress_roleAssignments",
+                "count": "[length(coalesce(variables('formattedRoleAssignments'), createArray()))]"
+              },
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Network/publicIPAddresses/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'name'), guid(resourceId('Microsoft.Network/publicIPAddresses', parameters('name')), coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].principalId, coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].roleDefinitionId))]",
+              "properties": {
+                "roleDefinitionId": "[coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].roleDefinitionId]",
+                "principalId": "[coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()].principalId]",
+                "description": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'description')]",
+                "principalType": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'principalType')]",
+                "condition": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'condition')]",
+                "conditionVersion": "[if(not(empty(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'condition'))), coalesce(tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'conditionVersion'), '2.0'), null())]",
+                "delegatedManagedIdentityResourceId": "[tryGet(coalesce(variables('formattedRoleAssignments'), createArray())[copyIndex()], 'delegatedManagedIdentityResourceId')]"
+              },
+              "dependsOn": [
+                "publicIpAddress"
+              ]
+            },
+            "publicIpAddress_diagnosticSettings": {
+              "copy": {
+                "name": "publicIpAddress_diagnosticSettings",
+                "count": "[length(coalesce(parameters('diagnosticSettings'), createArray()))]"
+              },
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[format('Microsoft.Network/publicIPAddresses/{0}', parameters('name'))]",
+              "name": "[coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'name'), format('{0}-diagnosticSettings', parameters('name')))]",
+              "properties": {
+                "copy": [
+                  {
+                    "name": "metrics",
+                    "count": "[length(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'metricCategories'), createArray(createObject('category', 'AllMetrics'))))]",
+                    "input": {
+                      "category": "[coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'metricCategories'), createArray(createObject('category', 'AllMetrics')))[copyIndex('metrics')].category]",
+                      "enabled": "[coalesce(tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'metricCategories'), createArray(createObject('category', 'AllMetrics')))[copyIndex('metrics')], 'enabled'), true())]",
+                      "timeGrain": null
+                    }
+                  },
+                  {
+                    "name": "logs",
+                    "count": "[length(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs'))))]",
+                    "input": {
+                      "categoryGroup": "[tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'categoryGroup')]",
+                      "category": "[tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'category')]",
+                      "enabled": "[coalesce(tryGet(coalesce(tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logCategoriesAndGroups'), createArray(createObject('categoryGroup', 'allLogs')))[copyIndex('logs')], 'enabled'), true())]"
+                    }
+                  }
+                ],
+                "storageAccountId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'storageAccountResourceId')]",
+                "workspaceId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'workspaceResourceId')]",
+                "eventHubAuthorizationRuleId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'eventHubAuthorizationRuleResourceId')]",
+                "eventHubName": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'eventHubName')]",
+                "marketplacePartnerId": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'marketplacePartnerResourceId')]",
+                "logAnalyticsDestinationType": "[tryGet(coalesce(parameters('diagnosticSettings'), createArray())[copyIndex()], 'logAnalyticsDestinationType')]"
+              },
+              "dependsOn": [
+                "publicIpAddress"
+              ]
+            }
+          },
+          "outputs": {
+            "resourceGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource group the public IP address was deployed into."
+              },
+              "value": "[resourceGroup().name]"
+            },
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "The name of the public IP address."
+              },
+              "value": "[parameters('name')]"
+            },
+            "resourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource ID of the public IP address."
+              },
+              "value": "[resourceId('Microsoft.Network/publicIPAddresses', parameters('name'))]"
+            },
+            "ipAddress": {
+              "type": "string",
+              "metadata": {
+                "description": "The public IP address of the public IP address resource."
+              },
+              "value": "[coalesce(tryGet(reference('publicIpAddress'), 'ipAddress'), '')]"
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The location the resource was deployed into."
+              },
+              "value": "[reference('publicIpAddress', '2023-09-01', 'full').location]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "cafNaming"
+      ]
+    },
+    "wafPolicy": {
+      "condition": "[parameters('deployToggles').wafPolicy]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "waf-policy-deployment",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": "[if(greaterOrEquals(createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).wafPolicy, 0), createObject('value', reference('cafNaming').outputs.resourceNames.value[createObject('appGateway', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGateway'), 'wafPolicy', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'wafPolicy'), 'appGatewayPublicIp', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayPublicIp'), 'appGatewayNsg', indexOf(reference('cafNaming').outputs.resourceAliases.value, 'appGatewayNsg')).wafPolicy]), createObject('value', format('waf-{0}-fallback', parameters('location'))))]",
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "managedRules": {
+            "value": {
+              "managedRuleSets": [
+                {
+                  "ruleSetType": "OWASP",
+                  "ruleSetVersion": "3.2"
+                }
+              ]
+            }
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.32.4.45862",
+              "templateHash": "8207610948350623335"
+            },
+            "name": "Application Gateway Web Application Firewall (WAF) Policies",
+            "description": "This module deploys an Application Gateway Web Application Firewall (WAF) Policy.",
+            "owner": "Azure/module-maintainers"
+          },
+          "parameters": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "Required. Name of the Application Gateway WAF policy."
+              }
+            },
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Optional. Location for all resources."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. Resource tags."
+              }
+            },
+            "enableTelemetry": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Optional. Enable/Disable usage telemetry for module."
+              }
+            },
+            "managedRules": {
+              "type": "object",
+              "metadata": {
+                "description": "Required. Describes the managedRules structure."
+              }
+            },
+            "customRules": {
+              "type": "array",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. The custom rules inside the policy."
+              }
+            },
+            "policySettings": {
+              "type": "object",
+              "nullable": true,
+              "metadata": {
+                "description": "Optional. The PolicySettings for policy."
+              }
+            }
+          },
+          "resources": {
+            "avmTelemetry": {
+              "condition": "[parameters('enableTelemetry')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2024-03-01",
+              "name": "[format('46d3xbcp.res.network-appgwwebappfirewallpolicy.{0}.{1}', replace('0.2.0', '.', '-'), substring(uniqueString(deployment().name, parameters('location')), 0, 4))]",
+              "properties": {
+                "mode": "Incremental",
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "resources": [],
+                  "outputs": {
+                    "telemetry": {
+                      "type": "String",
+                      "value": "For more information, see https://aka.ms/avm/TelemetryInfo"
+                    }
+                  }
+                }
+              }
+            },
+            "applicationGatewayWAFPolicy": {
+              "type": "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
+              "apiVersion": "2024-03-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "managedRules": "[coalesce(parameters('managedRules'), createObject())]",
+                "customRules": "[parameters('customRules')]",
+                "policySettings": "[parameters('policySettings')]"
+              }
+            }
+          },
+          "outputs": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "The name of the application gateway WAF policy."
+              },
+              "value": "[parameters('name')]"
+            },
+            "resourceId": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource ID of the application gateway WAF policy."
+              },
+              "value": "[resourceId('Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies', parameters('name'))]"
+            },
+            "resourceGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource group the application gateway WAF policy was deployed into."
+              },
+              "value": "[resourceGroup().name]"
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "The location the resource was deployed into."
+              },
+              "value": "[reference('applicationGatewayWAFPolicy', '2024-03-01', 'full').location]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "cafNaming"
+      ]
+    }
+  },
+  "outputs": {
+    "wafPolicyResourceId": {
+      "type": "string",
+      "value": "[if(parameters('deployToggles').wafPolicy, reference('wafPolicy').outputs.resourceId.value, '')]"
+    },
+    "appGatewayPublicIpResourceId": {
+      "type": "string",
+      "value": "[if(parameters('deployToggles').applicationGateway, reference('appGatewayPublicIp').outputs.resourceId.value, '')]"
+    },
+    "appGatewayNsgResourceId": {
+      "type": "string",
+      "value": "[if(parameters('deployToggles').applicationGatewayNsg, reference('appGatewayNsg').outputs.resourceId.value, '')]"
+    },
+    "appGatewayResourceId": {
+      "type": "string",
+      "value": ""
+    }
+  }
+}
